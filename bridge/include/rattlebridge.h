@@ -1,0 +1,218 @@
+/*
+ * rattlebridge.h — the C ABI between a Rattle backend and a Qt Quick front end.
+ *
+ * Only types that Rattle can pass to C are used: integers, bool, double, opaque
+ * pointers, `extern "C" fn` pointers, and byte slices (a pointer and a length).
+ *
+ * A backend describes a class with signature strings, gives it four callbacks,
+ * creates objects with a context pointer of its own, and exposes them to QML:
+ *
+ *     rb_class *c = rb_class_new(S("Life"));
+ *     uint32_t gen  = rb_class_property(c, S("int generation"), false);
+ *     uint32_t step = rb_class_method(c, S("void step()"));
+ *     rb_class_handlers(c, read, write, invoke, drop);
+ *     rb_expose(S("life"), rb_object_new(c, state));
+ *
+ * Types in signatures: void bool int double string object, and the names of
+ * gadgets, the structs QML holds by value (see "Gadgets" below). An object can be
+ * a property or a result, but not a signal's or a method's parameter. QML's int
+ * has 32 bits: a wider int64_t, from a property, a result, a signal or a model's
+ * role, is clamped to its range. A class's members have names of their own: a
+ * property `count` takes `countChanged` too, for its notifier.
+ *
+ * Ids are dense and start at 0 per kind: properties, signals and methods are
+ * each numbered in the order they were declared.
+ *
+ * Threads. Notifications (rb_notify, rb_emit, rb_model_reset, rb_model_changed)
+ * and rb_image_publish may be called from any thread. They are delivered on the
+ * GUI thread, in the order they were made: right after the current method or
+ * write returns when made inside one, otherwise on the next turn of the event
+ * loop. Everything else belongs to the
+ * GUI thread, the one that called rb_app_init, and callbacks run there, one at a
+ * time.
+ *
+ * Re-entrancy. QML never calls a backend while one of its callbacks runs. To keep
+ * it so, the calls that run QML at once (rb_expose, rb_app_load, rb_app_exec)
+ * abort when made from inside a callback.
+ *
+ * Lifetime. Objects and models live until the process exits. Their `drop`
+ * callbacks run only if Qt deletes them, which an application made with
+ * rb_app_* never does.
+ *
+ * Errors. Misuse, such as an unknown type, a declaration after the class is
+ * sealed, an unknown id, signal arguments that don't match the declaration, or a
+ * call on the wrong thread or before rb_app_init, prints a message and
+ * aborts the process. Nothing fails silently.
+ */
+#ifndef RATTLEBRIDGE_H
+#define RATTLEBRIDGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct rb_class rb_class;   /* a class description */
+typedef struct rb_object rb_object; /* a live QObject: a plain object or a list model */
+typedef struct rb_args rb_args;     /* the arguments of a call, or the value of a write */
+typedef struct rb_ret rb_ret;       /* where a callback puts its result */
+
+/* Callbacks that a backend implements. `ctx` is the pointer given at creation. */
+typedef void (*rb_read_fn)(void *ctx, uint32_t property, rb_ret *out);
+typedef void (*rb_write_fn)(void *ctx, uint32_t property, const rb_args *value);
+typedef void (*rb_invoke_fn)(void *ctx, uint32_t method, const rb_args *args, rb_ret *out);
+typedef void (*rb_drop_fn)(void *ctx);
+typedef uint64_t (*rb_rows_fn)(void *ctx);
+typedef void (*rb_data_fn)(void *ctx, uint64_t row, uint32_t role, rb_ret *out);
+
+/* ---- Classes ------------------------------------------------------------ */
+
+rb_class *rb_class_new(const uint8_t *name, size_t name_len);
+
+/* "int generation". Each property gets a `<name>Changed()` notify signal. */
+uint32_t rb_class_property(rb_class *cls, const uint8_t *decl, size_t decl_len, bool writable);
+
+/* "settled(int period)" */
+uint32_t rb_class_signal(rb_class *cls, const uint8_t *decl, size_t decl_len);
+
+/* "void place(string pattern)" */
+uint32_t rb_class_method(rb_class *cls, const uint8_t *decl, size_t decl_len);
+
+/* `write` and `drop` may be null. */
+void rb_class_handlers(rb_class *cls, rb_read_fn read, rb_write_fn write, rb_invoke_fn invoke,
+                       rb_drop_fn drop);
+
+/* ---- Objects ------------------------------------------------------------ */
+
+/* The class is sealed by its first object. Qt owns the object; `drop(ctx)` runs when it dies. */
+rb_object *rb_object_new(rb_class *cls, void *ctx);
+
+/* Makes the object a context property of the QML engine, under `name`. */
+void rb_expose(const uint8_t *name, size_t name_len, rb_object *obj);
+
+void rb_notify(rb_object *obj, uint32_t property);
+
+/* Emits a declared signal. `args` is consumed, and may be null for a signal with no arguments. */
+void rb_emit(rb_object *obj, uint32_t signal, rb_args *args);
+
+/* ---- List models -------------------------------------------------------- */
+
+rb_object *rb_model_new(void *ctx, rb_rows_fn rows, rb_data_fn data, rb_drop_fn drop);
+
+/* Declares a role, for QML delegates to read by name. Ids start at 0. Declare
+ * every role before QML first uses the model. Role i is Qt::UserRole + i. */
+uint32_t rb_model_role(rb_object *model, const uint8_t *name, size_t name_len);
+
+void rb_model_reset(rb_object *model);
+void rb_model_changed(rb_object *model, uint64_t first_row, uint64_t last_row);
+
+/* ---- Values ------------------------------------------------------------- */
+
+size_t rb_arg_count(const rb_args *args);
+bool rb_arg_bool(const rb_args *args, size_t index);
+int64_t rb_arg_int(const rb_args *args, size_t index);
+double rb_arg_double(const rb_args *args, size_t index);
+/* The length of a string argument in UTF-8 bytes. */
+size_t rb_arg_string_len(const rb_args *args, size_t index);
+/* Copies a string argument as UTF-8 into `buf`, and returns how many bytes it copied. */
+size_t rb_arg_string(const rb_args *args, size_t index, uint8_t *buf, size_t buf_len);
+
+void rb_ret_bool(rb_ret *out, bool value);
+void rb_ret_int(rb_ret *out, int64_t value);
+void rb_ret_double(rb_ret *out, double value);
+void rb_ret_string(rb_ret *out, const uint8_t *utf8, size_t len);
+void rb_ret_object(rb_ret *out, rb_object *obj);
+
+/* Arguments for rb_emit. */
+rb_args *rb_args_new(void);
+void rb_push_bool(rb_args *args, bool value);
+void rb_push_int(rb_args *args, int64_t value);
+void rb_push_double(rb_args *args, double value);
+void rb_push_string(rb_args *args, const uint8_t *utf8, size_t len);
+
+/* ---- Gadgets ------------------------------------------------------------
+ *
+ * A gadget is a struct that QML holds by value, as it holds a C++ Q_GADGET: it
+ * reads and writes the fields by name. A field written through a writable
+ * property, as `counter.size.width = 3`, writes the whole value back through the
+ * property. Declare a gadget by its fields, and signatures may then name it:
+ *
+ *     rb_gadget_declare(S("Size"), S("int width, int height"));
+ *     rb_class_property(c, S("Size size"), true);
+ *     rb_class_method(c, S("int area(Size of)"));
+ *
+ * A value crosses as an rb_args of its fields, in their order:
+ *
+ *     rb_args *size = rb_args_new();
+ *     rb_push_int(size, 4);
+ *     rb_push_int(size, 2);
+ *     rb_ret_gadget(out, S("Size"), size);
+ *
+ * and one that QML passes is read with rb_arg_gadget, then rb_arg_int and the like.
+ * The fields must match the declaration in number and type. QML itself can't make
+ * a gadget's value: it changes one it was given.
+ */
+
+/* Declares a gadget, by its name and fields: bool, int, double, string, or a gadget
+ * declared before. Declaring it again with the same fields does nothing. May be
+ * called from any thread. */
+void rb_gadget_declare(const uint8_t *name, size_t name_len, const uint8_t *fields, size_t fields_len);
+
+/* A gadget's value, as a result, a signal's argument or another gadget's field.
+ * `fields` is consumed. May be called from any thread. */
+void rb_ret_gadget(rb_ret *out, const uint8_t *name, size_t name_len, rb_args *fields);
+void rb_push_gadget(rb_args *args, const uint8_t *name, size_t name_len, rb_args *fields);
+
+/* The fields of a gadget argument or field. They live as long as `args`. */
+const rb_args *rb_arg_gadget(const rb_args *args, size_t index);
+
+/* ---- Images and time ---------------------------------------------------- */
+
+/* Publishes an RGB picture (3 bytes a pixel, rows packed) under `name`. QML shows it with
+ *     Image { source: "image://rattle/<name>?" + n; cache: false }
+ * changing n to reload. May be called from any thread. */
+void rb_image_publish(const uint8_t *name, size_t name_len, uint32_t width, uint32_t height,
+                      const uint8_t *rgb, size_t rgb_len);
+
+/* Seconds on a monotonic clock. */
+double rb_now(void);
+
+/* ---- Applications -------------------------------------------------------
+ *
+ * The program's main() runs the application:
+ *
+ *     rb_app_init();
+ *     rb_expose(S("life"), ...);        // classes, objects, models
+ *     if (!rb_app_load(S("qrc:/qt/qml/life/Main.qml"))) return 1;
+ *     return rb_app_exec();
+ *
+ * Make objects and models on the main thread, after rb_app_init.
+ *
+ * Environment variables, for development and tests:
+ *   RB_LOAD_QML=file.qml        rb_app_load loads this in place of its URL, such as a test's QML.
+ *   RB_QML_SOURCE=uri=dir[:..]  loads a built-in QML module's files from its source folder, so
+ *                               QML edits show on the next start without a rebuild.
+ *   RB_SCREENSHOT=file.png      saves the first window after RB_SCREENSHOT_DELAY ms (3000) and quits.
+ *   RB_FONT_DIR=dir             uses Segoe UI from there (under WSL, Windows' own by default).
+ */
+
+/* Creates the application and its QML engine, with the process's arguments. Call it first.
+ * Once rb_app_exec has returned, the application is over: rb_app_init, rb_app_load, rb_app_exec
+ * and rb_expose abort. */
+void rb_app_init(void);
+
+/* Loads QML from a URL, such as "qrc:/qt/qml/<module>/Main.qml" for a qml_module built into the
+ * program, or from a file path. Returns whether it made a window or other root object. */
+bool rb_app_load(const uint8_t *url, size_t url_len);
+
+/* Runs the event loop until the last window closes, and returns the exit status. */
+int32_t rb_app_exec(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RATTLEBRIDGE_H */

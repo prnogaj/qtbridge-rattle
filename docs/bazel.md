@@ -1,0 +1,87 @@
+# Bazel rules
+
+Rattle builds with Bazel, so the bridge does too. The rules are in [bazel/defs.bzl](../bazel/defs.bzl):
+
+```python
+load("//bazel:defs.bzl", "qml_module", "qml_test", "rattle_qt_app")
+```
+
+## rattle_qt_app
+
+```python
+rattle_qt_app(
+    name = "tracer",
+    cc_deps = ["//demos/common:qml"],             # more QML modules, or C/C++ libraries
+    deps = ["@rattle//examples/ray_tracer/fast"], # more Rattle crates
+    o3 = True,                                    # anything else goes to rattle_binary
+)
+```
+
+A Qt Quick program whose `main` is Rattle's: `src/main.rt` and the rest of `src/`, with its QML from `qml/`.
+
+| Attribute | |
+|---|---|
+| `name` | The program. |
+| `uri` | Its QML module's URI. By default the package's last folder, so `load_module("<uri>")` loads `qml/Main.qml`. |
+| `qml` | Its QML files and assets. By default everything under `qml/`. |
+| `deps` | Rattle crates it uses, besides `std` and `qt`. |
+| `cc_deps` | C and C++ libraries it links, besides the bridge: other `qml_module`s, for one. |
+| `foreign_stack` | Bytes of stack for Qt, which runs on `main`'s stack under Rattle. Default `QT_FOREIGN_STACK`, 4 MiB, taken out of `ulimit -s`. |
+| `**kwargs` | Passed on to Rattle's `rattle_binary`, such as `o3` or `visibility`. |
+
+It makes `NAME_qml`, the program's QML module, and builds the program unproved: C calls into it, and Rattle proves only code that it alone calls. The crates the program uses keep their proofs, but their code runs at an unproved build's speed, about half a proved program's for the ray tracer ([troubleshooting.md](troubleshooting.md#slower-than-rattles-own-programs)).
+
+## qml_module
+
+```python
+qml_module(
+    name = "qml",
+    srcs = glob(["qml/*.qml"]),
+    strip_prefix = "qml",
+    uri = "common",
+    visibility = ["//visibility:public"],
+)
+```
+
+QML files and assets, compiled into a program with Qt's `rcc`, under `qrc:/qt/qml/<uri, dots as slashes>/`. Its generated `qmldir` lists each top-level `.qml` file whose name starts with a capital as a type, so other QML can `import common` and use `PillButton`. A file with a `pragma Singleton` line is listed as a singleton, as `Theme` is. [demos/common](../demos/common/BUILD.bazel) is one, shared by both demos.
+
+| Attribute | |
+|---|---|
+| `name` | The `cc_library` to link into a program, with `alwayslink`. |
+| `uri` | The module's URI, such as `"common"` or `"demos.common"`. |
+| `srcs` | `.qml` files, pictures and other assets of the package. |
+| `strip_prefix` | A folder of the package that holds them, left out of their paths in the module. |
+
+## qml_test
+
+```python
+qml_test(
+    name = "life_test",
+    size = "small",
+    check = "tests/life_check.qml",
+    program = ":life",
+)
+```
+
+An `sh_test` that runs `program` offscreen with `check` in place of its own QML (`RB_LOAD_QML`). The check passes with `Qt.exit(0)` and fails with any other status. `scripts/check_with_rustc.sh` runs the same checks on the programs as rustc builds them.
+
+## How Qt is found
+
+[bazel/qt.bzl](../bazel/qt.bzl) is a module extension that makes the `@qt6` repository from an installed Qt:
+
+- `QT6_DIR`, the Qt installation, as `~/Qt/6.12.1/gcc_64`. `scripts/setup_bazel.sh` writes it into `user.bazelrc` as `--repo_env=QT6_DIR=...`.
+- With no `QT6_DIR`, the `qtpaths6` or `qtpaths` on `PATH`: the system's Qt.
+
+`@qt6//:qt` gives the headers and links Core, Gui, Network, OpenGL, Qml, QmlModels and Quick, with an rpath to a Qt that isn't the system's. `@qt6//:qt_private` adds the private headers that the bridge's runtime needs, and `@qt6//:rcc` is the resource compiler.
+
+To change Qt, run `scripts/setup_bazel.sh` again, as `QT6_DIR=~/Qt/6.13.0/gcc_64 scripts/setup_bazel.sh`.
+
+## Settings
+
+[.bazelrc](../.bazelrc) sets:
+
+- `--norun_validations`: the programs are unproved, so checking the proofs of the crates they use, hours for the ray tracer, would add nothing to them. Drop it to check them.
+- `--incompatible_strict_action_env`, so a change to your shell's `PATH` doesn't rebuild everything.
+- `--test_output=errors`.
+
+`user.bazelrc` is yours, and Git ignores it.

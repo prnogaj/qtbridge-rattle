@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Runs misuse.c once for each rule it can break, and checks that the bridge aborts with the
+# message that names the rule. Usage: misuse_test.sh <misuse program> <misuse.qml>
+set -u
+
+program="$1"
+export QT_QPA_PLATFORM=offscreen
+export RB_LOAD_QML="$PWD/$2"
+export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}"
+
+failures=0
+
+# expect <mode> <status: abort or 0> <text the output must contain>
+expect() {
+    local mode="$1" want="$2" text="$3" output status
+    output=$(MISUSE="$mode" "$program" 2>&1)
+    status=$?
+    local ok=1
+    if [ "$want" = abort ]; then
+        { [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && [ "$status" -ne 3 ]; } || ok=0
+    else
+        [ "$status" -eq "$want" ] || ok=0
+    fi
+    grep -qF -- "$text" <<<"$output" || ok=0
+    if [ "$ok" = 1 ]; then
+        echo "PASS  $mode"
+    else
+        echo "FAIL  $mode: status $status, output:"
+        sed 's/^/      /' <<<"$output"
+        failures=$((failures + 1))
+    fi
+}
+
+expect clamp 0 "QML read 2147483647, and 2147483647 from a row"
+expect expose-in-callback abort "cannot be called from inside a callback: 'rb_expose'"
+expect load-in-callback abort "cannot be called from inside a callback: 'rb_app_load'"
+expect bad-notify abort "no such property: 'Probe'"
+expect bad-signal abort "no such signal: 'Probe'"
+expect emit-count abort "wrong number of signal arguments: 'Probe::pinged(int)'"
+expect emit-type abort "signal argument of the wrong type: 'Probe::pinged(int) argument 0'"
+expect row-range abort "first row is after last row: '5 > 2'"
+expect before-init abort "called before rb_app_init: 'rb_object_new'"
+expect declare-after-seal abort "class is sealed: 'Probe'"
+expect object-off-thread abort "must be called on the GUI thread: 'rb_object_new'"
+expect gadget-roundtrip 0 "QML passed Spot(7, seven)"
+expect order 0 "QML saw value, ping 1, ping 2"
+expect gadget-name abort "bad gadget name: 'two words'"
+expect gadget-taken abort "gadget name is taken by another type: 'QString'"
+expect gadget-redeclare abort "gadget declared again with other fields: 'Spot'"
+expect gadget-field-kind abort "gadget field of type void or object: 'Holder.thing'"
+expect gadget-field-twice abort "gadget field declared twice: 'Pair.a'"
+expect gadget-unknown abort "no such gadget: 'Nowhere'"
+expect gadget-count abort "wrong number of gadget fields: 'Spot'"
+expect gadget-field-type abort "gadget field of the wrong type: 'Spot.x'"
+expect gadget-arg abort "not a gadget argument: '0'"
+expect gadget-result abort "result of the wrong type: 'Probe.spot'"
+expect member-twice abort "member declared twice: 'Twice.countChanged'"
+expect object-param abort "object parameter: 'sent(object thing)'"
+expect init-after-exec abort "the application has finished: 'rb_app_init'"
+
+if [ "$failures" -gt 0 ]; then
+    echo "$failures failed"
+    exit 1
+fi
+echo "all passed"

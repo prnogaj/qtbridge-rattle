@@ -1,0 +1,17 @@
+"""The bridge, the qt crate, and the programs on them, built with Rattle's compiler and Qt 6."""
+
+module(name = "rattlebridge")
+
+bazel_dep(name = "rules_cc", version = "0.2.18")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "rattle")
+
+# Qt 6: the one in $QT6_DIR, or else the one qtpaths6 on PATH belongs to.
+qt = use_extension("//bazel:qt.bzl", "qt")
+use_repo(qt, "qt6")
+
+# A link to your checkout of Rattle's `rattle/` folder, made by scripts/setup_bazel.sh.
+local_path_override(
+    module_name = "rattle",
+    path = "third_party/rattle",
+)

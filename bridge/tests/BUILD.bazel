@@ -1,0 +1,28 @@
+"""Tests of the bridge's runtime that need no Rattle: bazel test //bridge/tests/..."""
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Breaks the bridge's rules on purpose, one per run, as $MISUSE says.
+cc_binary(
+    name = "misuse",
+    testonly = True,
+    srcs = ["misuse.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//:bridge"],
+)
+
+# Each misuse must abort with a message that names the broken rule.
+sh_test(
+    name = "misuse_test",
+    size = "small",
+    srcs = ["misuse_test.sh"],
+    args = [
+        "$(rootpath :misuse)",
+        "$(rootpath misuse.qml)",
+    ],
+    data = [
+        "misuse.qml",
+        ":misuse",
+    ],
+)

@@ -1,0 +1,136 @@
+"""Rules for Qt Quick programs with a Rattle backend."""
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+def qml_test(name, program, check, **kwargs):
+    """Tests a program through QML: runs it offscreen with `check` in place of its own QML.
+
+    The check drives the program's objects and exits with Qt.exit(0) to pass, or another status
+    to fail, as apps/hello/tests/hello_check.qml does.
+
+    Args:
+      name: the test.
+      program: the program, a rattle_qt_app.
+      check: a .qml file of this package.
+      **kwargs: for sh_test, such as size or tags.
+    """
+    sh_test(
+        name = name,
+        srcs = [Label("//bazel:qml_test.sh")],
+        args = ["$(rootpath %s)" % program, "$(rootpath %s)" % check],
+        data = [program, check],
+        **kwargs
+    )
+
+# Bytes of stack for Qt, which runs under Rattle's main: the event loop, the QML engine, and the
+# scene graph's renderer when it renders on the main thread. They come out of `ulimit -s`.
+QT_FOREIGN_STACK = 4 * 1024 * 1024
+
+def rattle_qt_app(name, uri = None, qml = None, deps = [], cc_deps = [], foreign_stack = QT_FOREIGN_STACK, **kwargs):
+    """A Qt Quick program whose main() is Rattle's: src/main.rt, with its QML in qml/.
+
+    Its `main` sets up objects with the `qt` crate (//qt), then loads the QML that this builds into
+    it and runs the event loop:
+
+        fn main() -> u8 {
+            let app = qt::App::new();
+            // classes, objects, expose
+            if !app.load_module("hello") {
+                return 1;
+            }
+            app.run()
+        }
+
+    Foreign code calls into it, so it is built unproved.
+
+    Args:
+      name: the program.
+      uri: its QML module's URI, so the URL of qml/Main.qml is qrc:/qt/qml/<uri, dots as slashes>/Main.qml.
+        By default the package's last folder.
+      qml: its QML files and assets. By default everything under qml/. NAME_qml builds them.
+      deps: the Rattle crates it uses, besides std and qt.
+      cc_deps: the C and C++ libraries it calls, besides the bridge.
+      foreign_stack: bytes of stack for Qt (see QT_FOREIGN_STACK).
+      **kwargs: for rattle_binary, such as o3.
+    """
+    module = name + "_qml"
+    qml_module(
+        name = module,
+        srcs = native.glob(["qml/**"]) if qml == None else qml,
+        strip_prefix = "qml",
+        uri = uri or native.package_name().split("/")[-1],
+        visibility = kwargs.get("visibility"),
+    )
+    rattle_binary(
+        name = name,
+        cc_deps = [Label("//:bridge"), ":" + module] + cc_deps,
+        deps = [Label("@rattle//library/std"), Label("//qt")] + deps,
+        foreign_stack = foreign_stack,
+        proved = False,
+        **kwargs
+    )
+
+def _alias(src, strip_prefix):
+    if strip_prefix and src.startswith(strip_prefix + "/"):
+        return src[len(strip_prefix) + 1:]
+    return src
+
+def qml_module(name, uri, srcs, strip_prefix = "", visibility = None):
+    """QML files and their assets, built into the program under qrc:/qt/qml/<uri, dots as slashes>/.
+
+    The program loads its window with rb_app_load(S("qrc:/qt/qml/<path>/Main.qml")). A generated
+    qmldir lists each top-level .qml file whose name starts with a capital as a type, so other QML
+    can also `import <uri>`. A file with a `pragma Singleton` line is listed as a singleton.
+
+    Args:
+      name: the cc_library to link into the program.
+      uri: the module's URI, such as "life" or "demos.life".
+      srcs: files of this package: .qml files, images and other assets.
+      strip_prefix: a folder of this package that holds them, such as "src", which is left out of
+        their paths in the module.
+      visibility: the cc_library's visibility.
+    """
+    path = uri.replace(".", "/")
+    entries = [(src, _alias(src, strip_prefix)) for src in srcs]
+    types = [
+        (src, "%s 1.0 %s" % (alias[:-len(".qml")], alias))
+        for src, alias in entries
+        if alias.endswith(".qml") and "/" not in alias and alias[0].isupper()
+    ]
+
+    gen = name + "_rcc"
+    qmldir = gen + "/qmldir"
+    qrc = gen + "/module.qrc"
+    cpp = gen + ".cpp"
+    files = ['<file alias=\\"qmldir\\">$$PWD/$(location %s)</file>' % qmldir] + [
+        '<file alias=\\"%s\\">$$PWD/$(location %s)</file>' % (alias, src)
+        for src, alias in entries
+    ]
+    native.genrule(
+        name = gen,
+        srcs = srcs,
+        outs = [qmldir, qrc, cpp],
+        tools = ["@qt6//:rcc"],
+        cmd = " && ".join([
+            "export LC_ALL=C.UTF-8",
+            "printf '%%s\\n' 'module %s' > $(location %s)" % (uri, qmldir),
+        ] + [
+            "{ grep -q '^pragma Singleton' $(location %s) && printf 'singleton '; printf '%%s\\n' '%s'; } >> $(location %s)" % (src, line, qmldir)
+            for src, line in types
+        ] + [
+            "printf '%%s\\n' %s > $(location %s)" % (
+                " ".join(['"%s"' % line for line in ['<RCC><qresource prefix=\\"/qt/qml/%s\\">' % path] + files + ["</qresource></RCC>"]]),
+                qrc,
+            ),
+            "$(location @qt6//:rcc) --name %s --output $(location %s) $(location %s)" % (name, cpp, qrc),
+        ]),
+    )
+    cc_library(
+        name = name,
+        srcs = [cpp],
+        alwayslink = True,
+        visibility = visibility,
+        deps = ["@qt6//:qt"],
+    )

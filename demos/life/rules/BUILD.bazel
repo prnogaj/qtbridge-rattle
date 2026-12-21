@@ -1,0 +1,20 @@
+"""life_rules: Life's rules, with no Qt in them. //demos/life shows them.
+
+bazel test //demos/life/rules runs their unit tests (#[test] in src/lib.rt).
+"""
+
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "life_rules",
+    proved = False,
+    visibility = ["//demos/life:__pkg__"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "life_rules_test",
+    size = "small",
+    crate = ":life_rules",
+    proved = False,
+)

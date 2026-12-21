@@ -1,0 +1,256 @@
+//! A viewer for the verified ray tracer from Rattle's examples (qml/Main.qml).
+//!
+//! `render` returns at once. A worker thread renders the scene in passes of growing size, with
+//! `scenes`, `ordinary::check` and `fast::render` or `plain::render` as the example's demo does,
+//! and publishes each pass as the picture "render". A newer `render`, or `cancel`, makes the
+//! worker stop after its current pass. The last pass emits `finished` with a `Render` gadget.
+
+#![dialect(Rust)]
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use qt::{App, Object};
+
+/// Each pass doubles the last one's size, and the last is the size asked for.
+const PASSES: i64 = 4;
+
+/// What QML reads on the GUI thread, and the worker writes.
+struct State {
+    busy: bool,
+    frame: i64,
+    pass: i64,
+    image_width: i64,
+    image_height: i64,
+    seconds: f64,
+    status: String,
+    /// Bumped by each `render` and `cancel`. A worker whose job has an older one stops.
+    ticket: u64,
+}
+
+struct Job {
+    scene: String,
+    renderer: String,
+    width: i64,
+    height: i64,
+    ticket: u64,
+}
+
+/// A finished render, which `finished` gives QML as a gadget: `render.scene`, `render.seconds`.
+#[derive(Clone)]
+struct Render {
+    scene: String,
+    renderer: String,
+    width: i64,
+    height: i64,
+    seconds: f64,
+}
+
+qt::gadget! {
+    Render { scene: String, renderer: String, width: i64, height: i64, seconds: f64 }
+}
+
+/// `tracer` in QML.
+struct Tracer {
+    state: Arc<Mutex<State>>,
+    examples: String,
+}
+
+qt::qobject! {
+    Tracer {
+        properties {
+            busy: bool,
+            frame: i64,
+            pass: i64,
+            passes: i64,
+            image_width as imageWidth: i64,
+            image_height as imageHeight: i64,
+            seconds: f64,
+            status: String,
+            examples_dir as examplesDir: String,
+        }
+        signals {
+            finished(render: Render),
+        }
+        methods {
+            render(scene: String, renderer: String, width: i64, height: i64) -> i64,
+            cancel(),
+        }
+    }
+}
+
+impl Tracer {
+    fn busy(&self) -> bool {
+        self.state.lock().unwrap().busy
+    }
+
+    fn frame(&self) -> i64 {
+        self.state.lock().unwrap().frame
+    }
+
+    fn pass(&self) -> i64 {
+        self.state.lock().unwrap().pass
+    }
+
+    fn passes(&self) -> i64 {
+        PASSES
+    }
+
+    fn image_width(&self) -> i64 {
+        self.state.lock().unwrap().image_width
+    }
+
+    fn image_height(&self) -> i64 {
+        self.state.lock().unwrap().image_height
+    }
+
+    fn seconds(&self) -> f64 {
+        self.state.lock().unwrap().seconds
+    }
+
+    fn status(&self) -> String {
+        self.state.lock().unwrap().status.clone()
+    }
+
+    /// The ray tracer example's folder, which has its reference pictures.
+    fn examples_dir(&self) -> String {
+        self.examples.clone()
+    }
+
+    /// Starts a render on a thread of its own, in place of any that is running. Gives the frame
+    /// before its first pass: the frames after it are this render's. A size out of range starts
+    /// nothing, and gives the frame there is.
+    fn render(&mut self, this: &Object, scene: String, renderer: String, width: i64, height: i64) -> i64 {
+        if width < 16 || height < 9 || width > 3840 || height > 2160 {
+            return self.state.lock().unwrap().frame;
+        }
+        // Under the lock that retires the older job, so no frame of it can come after.
+        let (ticket, frame) = {
+            let mut state = self.state.lock().unwrap();
+            state.ticket += 1;
+            state.busy = true;
+            state.pass = 0;
+            state.seconds = 0.0;
+            state.status = format!("Pass 1 of {}", PASSES);
+            (state.ticket, state.frame)
+        };
+        Tracer::changed_all(this);
+
+        let job = Job { scene, renderer, width, height, ticket };
+        let state = self.state.clone();
+        let object = *this;
+        // Dropping the handle detaches the thread.
+        thread::spawn(move || work(state, object, job));
+        frame
+    }
+
+    fn cancel(&mut self, this: &Object) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.ticket += 1;
+            state.busy = false;
+            state.status = String::from("Cancelled");
+        }
+        Tracer::changed_all(this);
+    }
+}
+
+/// Ends `ticket`'s job with a status, unless a newer job took over.
+fn fail(state: &Arc<Mutex<State>>, object: &Object, ticket: u64, status: String) {
+    {
+        let mut state = state.lock().unwrap();
+        if state.ticket != ticket {
+            return;
+        }
+        state.status = status;
+        state.busy = false;
+    }
+    Tracer::changed_all(object);
+}
+
+/// Renders `job` in passes, on the worker's thread.
+fn work(state: Arc<Mutex<State>>, object: Object, job: Job) {
+    let mut total = 0.0;
+    for pass in 1..=PASSES {
+        let scale = 1i64 << (PASSES - pass);
+        let width = (job.width / scale).max(16) as u16;
+        let height = (job.height / scale).max(9) as u16;
+
+        let scene = match scenes::named(job.scene.as_str(), width, height) {
+            Some(scene) => scene,
+            None => {
+                fail(&state, &object, job.ticket, format!("No scene is called {}", job.scene));
+                return;
+            }
+        };
+        if ordinary::check(&scene).is_err() {
+            fail(&state, &object, job.ticket, String::from("The scene is refused"));
+            return;
+        }
+
+        let start = qt::now();
+        let colors = if job.renderer.as_str() == "plain" { plain::render(&scene) } else { fast::render(&scene) };
+        total += qt::now() - start;
+
+        let mut rgb: Vec<u8> = Vec::with_capacity(colors.len() * 3);
+        for color in colors.iter() {
+            rgb.push(color.red);
+            rgb.push(color.green);
+            rgb.push(color.blue);
+        }
+
+        {
+            // Under the lock, so the picture and the numbers that describe it change together.
+            let mut state = state.lock().unwrap();
+            if state.ticket != job.ticket {
+                return;
+            }
+            qt::publish_image("render", width as u32, height as u32, &rgb);
+            state.frame += 1;
+            state.pass = pass;
+            state.image_width = width as i64;
+            state.image_height = height as i64;
+            state.seconds = total;
+            if pass == PASSES {
+                state.busy = false;
+                state.status = String::from("Done");
+            } else {
+                state.status = format!("Pass {} of {}", pass + 1, PASSES);
+            }
+        }
+        Tracer::changed_all(&object);
+    }
+    let render = Render { scene: job.scene, renderer: job.renderer, width: job.width, height: job.height, seconds: total };
+    Tracer::finished(&object, render);
+}
+
+/// The ray tracer example in the Rattle checkout: $RB_RATTLE_DIR, or ~/rattle-src/rattle.
+fn examples_folder() -> String {
+    let rattle = match std::env::var("RB_RATTLE_DIR") {
+        Ok(dir) => dir,
+        Err(_) => match std::env::var("HOME") {
+            Ok(home) => format!("{}/rattle-src/rattle", home),
+            Err(_) => String::from("."),
+        },
+    };
+    format!("{}/examples/ray_tracer", rattle)
+}
+
+fn main() -> u8 {
+    let app = App::new();
+    let state = State {
+        busy: false,
+        frame: 0,
+        pass: 0,
+        image_width: 0,
+        image_height: 0,
+        seconds: 0.0,
+        status: String::from("Ready"),
+        ticket: 0,
+    };
+    Tracer { state: Arc::new(Mutex::new(state)), examples: examples_folder() }.into_object().expose("tracer");
+    if !app.load_module("tracer") {
+        return 1;
+    }
+    app.run()
+}

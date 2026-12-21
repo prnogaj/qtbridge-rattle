@@ -1,0 +1,422 @@
+//! life_rules: Conway's Game of Life, with no Qt in it. demos/life shows it with Qt Quick.
+//!
+//! The rules follow `tests/first_programs/game_of_life` in Rattle's repository, with a board of
+//! any size, edges that wrap or not, and each cell's age and trail for a view to color.
+
+#![dialect(Rust)]
+
+/// How many generations a dead cell's trail lasts.
+const TRAIL: u8 = 12;
+
+/// Patterns by name, as rows of `.` and `O` separated by `/`.
+static PATTERNS: [(&str, &str); 6] = [
+    ("glider", ".O./..O/OOO"),
+    ("spaceship", ".O..O/O..../O...O/OOOO."),
+    ("rpentomino", ".OO/OO./.O."),
+    ("acorn", ".O...../...O.../OO..OOO"),
+    ("pulsar", "..OOO...OOO../............./O....O.O....O/O....O.O....O/O....O.O....O/..OOO...OOO../............./..OOO...OOO../O....O.O....O/O....O.O....O/O....O.O....O/............./..OOO...OOO.."),
+    ("gun", "........................O.........../......................O.O.........../............OO......OO............OO/...........O...O....OO............OO/OO........O.....O...OO............../OO........O...O.OO....O.O.........../..........O.....O.......O.........../...........O...O..................../............OO......................"),
+];
+
+/// What a step shows of the world's course.
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Nothing,
+    /// The last cells died, in this generation.
+    Extinct(i64),
+    /// From this generation, the world repeats with this period: 1 for a still life.
+    Settled(i64, i64),
+}
+
+/// A board of cells and the rules that step it. It knows nothing of Qt.
+pub struct World {
+    columns: usize,
+    rows: usize,
+    wrap: bool,
+    alive: Vec<bool>,
+    /// The generation before `alive`, which is only meaningful once `history` is 1 or more.
+    previous: Vec<bool>,
+    /// Steps since the last edit by hand, up to 2.
+    history: u8,
+    age: Vec<u16>,
+    trail: Vec<u8>,
+    generation: i64,
+    population: i64,
+    births: i64,
+    deaths: i64,
+    /// 0 while the world changes, else the period it has settled into.
+    settled: i64,
+    random: u64,
+}
+
+impl World {
+    pub fn new(columns: usize, rows: usize) -> World {
+        let n = columns * rows;
+        World {
+            columns,
+            rows,
+            wrap: true,
+            alive: vec![false; n],
+            previous: vec![false; n],
+            history: 0,
+            age: vec![0; n],
+            trail: vec![0; n],
+            generation: 0,
+            population: 0,
+            births: 0,
+            deaths: 0,
+            settled: 0,
+            random: 0x9E3779B97F4A7C15,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.alive.len()
+    }
+
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn wrap(&self) -> bool {
+        self.wrap
+    }
+
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    pub fn population(&self) -> i64 {
+        self.population
+    }
+
+    pub fn births(&self) -> i64 {
+        self.births
+    }
+
+    pub fn deaths(&self) -> i64 {
+        self.deaths
+    }
+
+    /// Whether the cell at `index`, counted by rows from the top left, is alive.
+    pub fn alive(&self, index: usize) -> bool {
+        self.alive[index]
+    }
+
+    /// For how many generations the cell has been alive, or 0.
+    pub fn age(&self, index: usize) -> u16 {
+        self.age[index]
+    }
+
+    /// For how many generations the cell has been dead since it was last alive, up to a limit, or 0.
+    pub fn trail(&self, index: usize) -> u8 {
+        self.trail[index]
+    }
+
+    /// Makes the edges wrap or not. Returns whether that changed anything.
+    pub fn set_wrap(&mut self, wrap: bool) -> bool {
+        if self.wrap == wrap {
+            return false;
+        }
+        self.wrap = wrap;
+        self.settled = 0;
+        true
+    }
+
+    /// Counts live neighbors, wrapping around the edges when `wrap` is on.
+    fn live_neighbors(&self, row: usize, col: usize) -> u8 {
+        let mut count = 0;
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                if dr == 0 && dc == 0 {
+                    continue;
+                }
+                let mut r = row as i64 + dr;
+                let mut c = col as i64 + dc;
+                if self.wrap {
+                    r = r.rem_euclid(self.rows as i64);
+                    c = c.rem_euclid(self.columns as i64);
+                } else if r < 0 || c < 0 || r >= self.rows as i64 || c >= self.columns as i64 {
+                    continue;
+                }
+                if self.alive[r as usize * self.columns + c as usize] {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    fn count_population(&self) -> i64 {
+        self.alive.iter().filter(|&&alive| alive).count() as i64
+    }
+
+    pub fn step(&mut self) -> Event {
+        let mut next = vec![false; self.len()];
+        let mut births = 0;
+        let mut deaths = 0;
+        for r in 0..self.rows {
+            for c in 0..self.columns {
+                let i = r * self.columns + c;
+                let was = self.alive[i];
+                let is = matches!((was, self.live_neighbors(r, c)), (true, 2) | (_, 3));
+                next[i] = is;
+                if is && !was {
+                    births += 1;
+                }
+                if was && !is {
+                    deaths += 1;
+                }
+            }
+        }
+
+        for i in 0..next.len() {
+            let was = self.alive[i];
+            let is = next[i];
+            self.age[i] = if !is {
+                0
+            } else if !was {
+                1
+            } else if self.age[i] < u16::MAX {
+                self.age[i] + 1
+            } else {
+                u16::MAX
+            };
+            self.trail[i] = if is {
+                0
+            } else if was {
+                1
+            } else if self.trail[i] > 0 && self.trail[i] < TRAIL {
+                self.trail[i] + 1
+            } else {
+                0
+            };
+        }
+
+        let period = if next == self.alive {
+            1
+        } else if self.history >= 1 && next == self.previous {
+            2
+        } else {
+            0
+        };
+        self.previous = std::mem::replace(&mut self.alive, next);
+        if self.history < 2 {
+            self.history += 1;
+        }
+
+        let before = self.population;
+        self.generation += 1;
+        self.births = births;
+        self.deaths = deaths;
+        self.population = self.count_population();
+
+        let event = if self.population == 0 && before > 0 {
+            Event::Extinct(self.generation)
+        } else if period > 0 && self.population > 0 && self.settled != period {
+            Event::Settled(self.generation, period)
+        } else {
+            Event::Nothing
+        };
+        self.settled = period;
+        event
+    }
+
+    /// After an edit by hand, the history no longer applies.
+    fn edited(&mut self) {
+        self.population = self.count_population();
+        self.history = 0;
+        self.settled = 0;
+    }
+
+    fn restart(&mut self) {
+        self.generation = 0;
+        self.births = 0;
+        self.deaths = 0;
+        for i in 0..self.len() {
+            self.age[i] = if self.alive[i] { 1 } else { 0 };
+            self.trail[i] = 0;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for i in 0..self.len() {
+            self.alive[i] = false;
+        }
+        self.restart();
+        self.edited();
+    }
+
+    /// xorshift64*, as a fraction in [0, 1).
+    fn next_fraction(&mut self) -> f64 {
+        let mut x = self.random;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.random = x;
+        (x.wrapping_mul(0x2545F4914F6CDD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    pub fn randomize(&mut self, density: f64) {
+        for i in 0..self.len() {
+            self.alive[i] = self.next_fraction() < density;
+        }
+        self.restart();
+        self.edited();
+    }
+
+    /// Sets a cell, or flips it when `alive` is None. Returns whether it changed.
+    pub fn paint(&mut self, index: i64, alive: Option<bool>) -> bool {
+        if index < 0 || index as usize >= self.len() {
+            return false;
+        }
+        let i = index as usize;
+        let alive = match alive {
+            Some(alive) => alive,
+            None => !self.alive[i],
+        };
+        if self.alive[i] == alive {
+            return false;
+        }
+        self.alive[i] = alive;
+        self.age[i] = if alive { 1 } else { 0 };
+        self.trail[i] = if alive { 0 } else { 1 };
+        self.edited();
+        true
+    }
+
+    /// Puts a known pattern alone in the middle. Returns whether there was one of that name that fits.
+    pub fn place(&mut self, name: &str) -> bool {
+        for &(known, drawing) in PATTERNS.iter() {
+            if known != name {
+                continue;
+            }
+            let lines: Vec<&str> = drawing.split('/').collect();
+            let height = lines.len();
+            let width = lines[0].len();
+            if height > self.rows || width > self.columns {
+                return false;
+            }
+            let top = (self.rows - height) / 2;
+            let left = (self.columns - width) / 2;
+            for i in 0..self.len() {
+                self.alive[i] = false;
+            }
+            for (r, line) in lines.iter().enumerate() {
+                for (c, mark) in line.bytes().enumerate() {
+                    if mark == b'O' {
+                        self.alive[(top + r) * self.columns + left + c] = true;
+                    }
+                }
+            }
+            self.restart();
+            self.edited();
+            return true;
+        }
+        false
+    }
+
+    /// Makes an empty board of a new size, from 8 to 400 cells a side. Returns whether it did.
+    pub fn resize(&mut self, columns: i64, rows: i64) -> bool {
+        if columns < 8 || rows < 8 || columns > 400 || rows > 400 {
+            return false;
+        }
+        let n = (columns * rows) as usize;
+        self.columns = columns as usize;
+        self.rows = rows as usize;
+        self.alive = vec![false; n];
+        self.previous = vec![false; n];
+        self.age = vec![0; n];
+        self.trail = vec![0; n];
+        self.restart();
+        self.edited();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(cells: &[usize], columns: usize, rows: usize) -> World {
+        let mut world = World::new(columns, rows);
+        for &i in cells {
+            world.alive[i] = true;
+        }
+        world.edited();
+        world
+    }
+
+    #[test]
+    fn a_lone_cell_dies() {
+        let mut world = with(&[9], 8, 8);
+        assert_eq!(world.step(), Event::Extinct(1));
+        assert_eq!((world.population, world.deaths, world.births), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_block_is_a_still_life() {
+        let mut world = with(&[9, 10, 17, 18], 8, 8);
+        assert_eq!(world.step(), Event::Settled(1, 1));
+        assert_eq!(world.step(), Event::Nothing);
+        assert_eq!(world.population, 4);
+    }
+
+    #[test]
+    fn a_blinker_has_period_two() {
+        let mut world = with(&[17, 18, 19], 8, 8);
+        assert_eq!(world.step(), Event::Nothing);
+        assert_eq!(world.step(), Event::Settled(2, 2));
+        assert_eq!(world.population, 3);
+    }
+
+    #[test]
+    fn a_glider_wraps_around_and_keeps_its_cells() {
+        let mut world = World::new(8, 8);
+        assert!(world.place("glider"));
+        for _ in 0..32 {
+            world.step();
+            assert_eq!(world.population, 5);
+        }
+        // A glider moves a cell diagonally every 4 steps, so on an 8x8 torus it is back after 32.
+        let mut start = World::new(8, 8);
+        start.place("glider");
+        assert!(world.alive == start.alive);
+    }
+
+    #[test]
+    fn wrap_decides_what_lies_past_an_edge() {
+        // A blinker standing on the left edge, in rows 3 to 5 of column 0. It turns to lie across
+        // row 4, whose cell left of column 0 is column 7 with wrap, and off the board without.
+        let blinker = [24, 32, 40];
+        let mut wrapped = with(&blinker, 8, 8);
+        wrapped.step();
+        assert_eq!(wrapped.population, 3);
+        assert!(wrapped.alive[32 + 7]);
+
+        let mut bounded = with(&blinker, 8, 8);
+        bounded.set_wrap(false);
+        bounded.step();
+        assert_eq!(bounded.population, 2);
+    }
+
+    #[test]
+    fn unknown_patterns_and_bad_sizes_change_nothing() {
+        let mut world = with(&[9], 8, 8);
+        assert!(!world.place("no such pattern"));
+        assert!(!world.resize(7, 8));
+        assert!(!world.resize(8, 401));
+        assert_eq!((world.columns, world.rows, world.population), (8, 8, 1));
+    }
+
+    #[test]
+    fn randomize_fills_about_the_density() {
+        let mut world = World::new(40, 40);
+        world.randomize(0.25);
+        assert!(world.population > 300 && world.population < 500);
+    }
+}

@@ -1,0 +1,222 @@
+//! Every section of `qt::qobject!` in one class, gadgets in each of them, and a worker thread that
+//! notifies, emits and publishes a picture. Its QML, qml/Main.qml, is the check: it drives
+//! `counter` and exits with 1 if anything fails (bazel test //qt/tests/counter:counter_test).
+
+#![dialect(Rust)]
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use qt::{App, Model, Object};
+
+/// The picture `count_up` publishes, as "counter": 4 x 2 pixels.
+const PICTURE_WIDTH: u32 = 4;
+const PICTURE_HEIGHT: u32 = 2;
+
+/// A gadget: QML holds it by value and changes its fields.
+#[derive(Clone)]
+struct Size {
+    width: i64,
+    height: i64,
+}
+
+qt::gadget! {
+    Size { width: i64, height: i64 }
+}
+
+/// A gadget with a field of each kind, a gadget among them.
+#[derive(Clone)]
+struct Frame {
+    title: String,
+    size: Size,
+    scale: f64,
+    shown: bool,
+}
+
+qt::gadget! {
+    Frame { title: String, size: Size, scale: f64, shown: bool }
+}
+
+/// The rows of `sizes`: a gadget in a list model's role.
+struct Sizes {
+    rows: usize,
+}
+
+qt::list_model! {
+    Sizes {
+        roles { size: Size }
+    }
+}
+
+impl Sizes {
+    fn row_count(&self) -> usize {
+        self.rows
+    }
+
+    fn size(&self, row: usize) -> Size {
+        Size { width: row as i64 + 1, height: 2 }
+    }
+}
+
+struct Counter {
+    count: i64,
+    step: i64,
+    label: String,
+    frame: Frame,
+    sizes: Model,
+    /// Written by `count_up`'s thread, read by QML on the GUI thread.
+    ticks: Arc<Mutex<i64>>,
+}
+
+qt::qobject! {
+    Counter {
+        properties { count: i64, ratio: f64, ticks: i64, sizes: Model }
+        writable { step: i64 => set_step, label: String => set_label, frame: Frame => set_frame }
+        signals {
+            wrapped(count: i64, label: String),
+            cleared(),
+            counted(ticks: i64, size: Size),
+            framed(frame: Frame),
+        }
+        methods {
+            bump(),
+            add(amount: i64) -> i64,
+            greet(name: String, loud: bool) -> String,
+            half(value: f64) -> f64,
+            clear(),
+            count_up as countUp(times: i64),
+            sized(width: i64, height: i64) -> Size,
+            area(size: Size) -> i64,
+        }
+    }
+}
+
+impl Counter {
+    fn count(&self) -> i64 {
+        self.count
+    }
+
+    fn ratio(&self) -> f64 {
+        self.count as f64 / 4.0
+    }
+
+    fn step(&self) -> i64 {
+        self.step
+    }
+
+    fn label(&self) -> String {
+        self.label.clone()
+    }
+
+    fn set_step(&mut self, this: &Object, step: i64) {
+        self.step = step;
+        Counter::changed(this, "step");
+    }
+
+    fn set_label(&mut self, this: &Object, label: String) {
+        self.label = label;
+        Counter::changed(this, "label");
+    }
+
+    fn sizes(&self) -> Model {
+        self.sizes
+    }
+
+    fn frame(&self) -> Frame {
+        self.frame.clone()
+    }
+
+    /// QML writes a whole frame, also when it writes one field: `counter.frame.title = "x"`.
+    fn set_frame(&mut self, this: &Object, frame: Frame) {
+        self.frame = frame;
+        Counter::framed(this, self.frame.clone());
+        Counter::changed(this, "frame");
+    }
+
+    fn sized(&mut self, _this: &Object, width: i64, height: i64) -> Size {
+        Size { width, height }
+    }
+
+    fn area(&mut self, _this: &Object, size: Size) -> i64 {
+        size.width * size.height
+    }
+
+    fn bump(&mut self, this: &Object) {
+        self.count += self.step;
+        if self.count >= 10 {
+            self.count -= 10;
+            Counter::wrapped(this, self.count, self.label.clone());
+        }
+        Counter::changed(this, "count");
+        Counter::changed(this, "ratio");
+    }
+
+    fn add(&mut self, this: &Object, amount: i64) -> i64 {
+        self.count += amount;
+        Counter::changed(this, "count");
+        self.count
+    }
+
+    fn greet(&mut self, _this: &Object, name: String, loud: bool) -> String {
+        let text = format!("hello, {}", name);
+        if loud { text.to_uppercase() } else { text }
+    }
+
+    fn half(&mut self, _this: &Object, value: f64) -> f64 {
+        value / 2.0
+    }
+
+    fn clear(&mut self, this: &Object) {
+        self.count = 0;
+        Counter::cleared(this);
+        Counter::changed(this, "count");
+    }
+
+    fn ticks(&self) -> i64 {
+        *self.ticks.lock().unwrap()
+    }
+
+    /// Returns at once. A thread of its own adds `times` ticks, notifying each, then publishes
+    /// the picture and emits `counted`.
+    fn count_up(&mut self, this: &Object, times: i64) {
+        let ticks = self.ticks.clone();
+        let object = *this;
+        // Dropping the handle detaches the thread.
+        thread::spawn(move || count_up(ticks, object, times));
+    }
+}
+
+/// `count_up`'s thread. Notifications and signals from here, a gadget among their arguments,
+/// reach QML on the GUI thread, in order.
+fn count_up(ticks: Arc<Mutex<i64>>, object: Object, times: i64) {
+    for _ in 0..times {
+        *ticks.lock().unwrap() += 1;
+        Counter::changed(&object, "ticks");
+    }
+
+    // Red rises to the right, and the second row is green.
+    let mut rgb: Vec<u8> = Vec::with_capacity((PICTURE_WIDTH * PICTURE_HEIGHT * 3) as usize);
+    for y in 0..PICTURE_HEIGHT {
+        for x in 0..PICTURE_WIDTH {
+            rgb.push((x * 85) as u8);
+            rgb.push((y * 255) as u8);
+            rgb.push(0);
+        }
+    }
+    qt::publish_image("counter", PICTURE_WIDTH, PICTURE_HEIGHT, &rgb);
+
+    let total = *ticks.lock().unwrap();
+    Counter::counted(&object, total, Size { width: total, height: 1 });
+}
+
+fn main() -> u8 {
+    let app = App::new();
+    let frame = Frame { title: String::from("none"), size: Size { width: 0, height: 0 }, scale: 1.0, shown: false };
+    let sizes = Sizes { rows: 2 }.into_model();
+    let counter = Counter { count: 0, step: 1, label: String::from("start"), frame, sizes, ticks: Arc::new(Mutex::new(0)) };
+    counter.into_object().expose("counter");
+    if !app.load_module("counter") {
+        return 1;
+    }
+    app.run()
+}

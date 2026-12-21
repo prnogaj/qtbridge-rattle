@@ -1,0 +1,50 @@
+//! hello in Rattle. The program owns main(): `qobject!` declares what QML sees of `Hello`, main
+//! exposes one as `hello`, then shows qml/Main.qml, which the build put into the program.
+
+#![dialect(Rust)]
+
+use qt::{App, Object};
+
+struct Hello {
+    clicks: i64,
+}
+
+qt::qobject! {
+    Hello {
+        properties { clicks: i64, backend: String }
+        signals { milestone(clicks: i64) }
+        methods { click(), reset() }
+    }
+}
+
+impl Hello {
+    fn clicks(&self) -> i64 {
+        self.clicks
+    }
+
+    fn backend(&self) -> String {
+        String::from("Rattle")
+    }
+
+    fn click(&mut self, this: &Object) {
+        self.clicks += 1;
+        if self.clicks % 10 == 0 {
+            Hello::milestone(this, self.clicks);
+        }
+        Hello::changed(this, "clicks");
+    }
+
+    fn reset(&mut self, this: &Object) {
+        self.clicks = 0;
+        Hello::changed(this, "clicks");
+    }
+}
+
+fn main() -> u8 {
+    let app = App::new();
+    Hello { clicks: 0 }.into_object().expose("hello");
+    if !app.load_module("hello") {
+        return 1;
+    }
+    app.run()
+}

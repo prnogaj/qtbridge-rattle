@@ -1,0 +1,187 @@
+//! Conway's Game of Life: Rattle runs the rules, and Qt Quick draws them (qml/Main.qml).
+//!
+//! `World`, from the `life_rules` crate (rules/), has the rules and knows nothing of Qt. `Life` is
+//! what QML sees as `life`: the board's numbers, its methods, and `cells`, a list model of the
+//! board that `Cells` serves. The two share the world.
+
+#![dialect(Rust)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use life_rules::{Event, World};
+use qt::{App, Model, Object};
+
+// ---- What QML sees ---------------------------------------------------------------
+
+/// `life` in QML.
+struct Life {
+    world: Rc<RefCell<World>>,
+    cells: Model,
+}
+
+qt::qobject! {
+    Life {
+        properties {
+            columns: i64,
+            rows: i64,
+            generation: i64,
+            population: i64,
+            births: i64,
+            deaths: i64,
+            cells: Model,
+        }
+        writable { wrap: bool => set_wrap }
+        signals {
+            extinct(generation: i64),
+            settled(generation: i64, period: i64),
+        }
+        methods {
+            step(),
+            clear(),
+            randomize(density: f64),
+            toggle(index: i64),
+            paint(index: i64, alive: bool),
+            place(pattern: String),
+            resize(columns: i64, rows: i64),
+        }
+    }
+}
+
+impl Life {
+    fn columns(&self) -> i64 {
+        self.world.borrow().columns() as i64
+    }
+
+    fn rows(&self) -> i64 {
+        self.world.borrow().rows() as i64
+    }
+
+    fn generation(&self) -> i64 {
+        self.world.borrow().generation()
+    }
+
+    fn population(&self) -> i64 {
+        self.world.borrow().population()
+    }
+
+    fn births(&self) -> i64 {
+        self.world.borrow().births()
+    }
+
+    fn deaths(&self) -> i64 {
+        self.world.borrow().deaths()
+    }
+
+    fn cells(&self) -> Model {
+        self.cells
+    }
+
+    fn wrap(&self) -> bool {
+        self.world.borrow().wrap()
+    }
+
+    fn set_wrap(&mut self, this: &Object, wrap: bool) {
+        if self.world.borrow_mut().set_wrap(wrap) {
+            Life::changed(this, "wrap");
+        }
+    }
+
+    fn step(&mut self, this: &Object) {
+        let event = self.world.borrow_mut().step();
+        self.redraw(this);
+        match event {
+            Event::Extinct(generation) => Life::extinct(this, generation),
+            Event::Settled(generation, period) => Life::settled(this, generation, period),
+            Event::Nothing => {}
+        }
+    }
+
+    fn clear(&mut self, this: &Object) {
+        self.world.borrow_mut().clear();
+        self.redraw(this);
+    }
+
+    fn randomize(&mut self, this: &Object, density: f64) {
+        self.world.borrow_mut().randomize(density);
+        self.redraw(this);
+    }
+
+    fn toggle(&mut self, this: &Object, index: i64) {
+        if self.world.borrow_mut().paint(index, None) {
+            self.redraw(this);
+        }
+    }
+
+    fn paint(&mut self, this: &Object, index: i64, alive: bool) {
+        if self.world.borrow_mut().paint(index, Some(alive)) {
+            self.redraw(this);
+        }
+    }
+
+    fn place(&mut self, this: &Object, pattern: String) {
+        if self.world.borrow_mut().place(pattern.as_str()) {
+            self.redraw(this);
+        }
+    }
+
+    fn resize(&mut self, this: &Object, columns: i64, rows: i64) {
+        if self.world.borrow_mut().resize(columns, rows) {
+            // The rows changed in number, so the model starts over.
+            self.cells.reset();
+            self.redraw(this);
+        }
+    }
+
+    /// Tells QML that the numbers and the cells changed.
+    fn redraw(&self, this: &Object) {
+        for name in ["columns", "rows", "generation", "population", "births", "deaths"] {
+            Life::changed(this, name);
+        }
+        let len = self.world.borrow().len();
+        if len > 0 {
+            self.cells.changed(0, len as u64 - 1);
+        }
+    }
+}
+
+/// `life.cells` in QML: a row per cell, by rows from the top left.
+struct Cells {
+    world: Rc<RefCell<World>>,
+}
+
+qt::list_model! {
+    Cells {
+        roles { alive: bool, age: i64, trail: i64 }
+    }
+}
+
+impl Cells {
+    fn row_count(&self) -> usize {
+        self.world.borrow().len()
+    }
+
+    fn alive(&self, row: usize) -> bool {
+        self.world.borrow().alive(row)
+    }
+
+    fn age(&self, row: usize) -> i64 {
+        self.world.borrow().age(row) as i64
+    }
+
+    fn trail(&self, row: usize) -> i64 {
+        self.world.borrow().trail(row) as i64
+    }
+}
+
+fn main() -> u8 {
+    let app = App::new();
+    let world = Rc::new(RefCell::new(World::new(64, 40)));
+    world.borrow_mut().place("gun");
+    let cells = Cells { world: world.clone() }.into_model();
+    Life { world, cells }.into_object().expose("life");
+    if !app.load_module("life") {
+        return 1;
+    }
+    app.run()
+}

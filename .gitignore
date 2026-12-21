@@ -1,0 +1,8 @@
+/bazel-*
+/third_party/rattle
+/user.bazelrc
+/build/
+MODULE.bazel.lock
+aqtinstall.log
+/.claude/settings.local.json
+/.claude/scheduled_tasks.lock

@@ -1,0 +1,11 @@
+"""The demos' shared look: `import common` for Theme, PillButton, StatCard and the rest."""
+
+load("//bazel:defs.bzl", "qml_module")
+
+qml_module(
+    name = "qml",
+    srcs = glob(["qml/*.qml"]),
+    strip_prefix = "qml",
+    uri = "common",
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,82 @@
+# Troubleshooting
+
+## The bridge's messages
+
+The bridge aborts with `rattlebridge: <what>: '<detail>'` when a program breaks one of its rules. The process ends with SIGABRT.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `unknown type: 'X'` | A signature uses a type the bridge doesn't know. | Use `void bool int double string object`, or `real`, `QString`, `QObject*`, or a gadget declared before. With `qobject!`, use the Rattle types that `QmlType` names. |
+| `bad declaration`, `void parameter`, `void property` | A signature that isn't `type name` or `[type] name(type arg, ...)`. | Fix the signature. |
+| `object parameter` | A signal or a method takes an object. The bridge can pass objects to QML as properties and results only. | Make it a property, or a method's result. |
+| `member declared twice: 'Class.name'` | Two members of one class share a name, or a signal is named like a property's notifier (`countChanged` for `count`). | Rename one. With `qobject!`, a name in both `properties` and `writable` does this. |
+| `class is sealed: 'Name'` | A property, signal, method or callback was declared after the class's first object. | Declare everything first. With `qobject!` this can't happen. |
+| `no such property`, `no such signal` | An id beyond what the class declared. | Count ids from 0 for each kind, in the order declared. With `qobject!` this can't happen. |
+| `wrong number of signal arguments`, `signal argument of the wrong type` | `Object::emit` (or `rb_emit`) with arguments that don't match the signal's declaration. An int may stand for a double; nothing else converts. | Match the declaration. With `qobject!`'s emitters this can't happen. |
+| `first row is after last row` | `model.changed(first, last)` with `first > last`. | Give the range in order. A range past the last row is fine: it is cut to the rows there are. |
+| `called before rb_app_init: 'rb_object_new'` | An object or model was made before the `App`. | Make the `App` first in `main`. |
+| `must be called on the GUI thread: 'rb_object_new'` | An object, a model, `expose` or `App::load` was made or called on another thread. | Make objects on the GUI thread. Send `Object` to workers, and notify from there. |
+| `cannot be called from inside a callback: 'rb_expose'` | `expose` or `App::load` was called from inside a method that QML called. | Expose objects in `main`, before loading the QML. To hand QML a new object later, return it from a method or a property. |
+| `the application has finished: 'rb_app_init'` | `App::new`, `load`, `run` or `expose` after `run()` returned. | Make one `App`, and end `main` after `run()`. |
+| `roles are fixed once QML has used the model` | A role was added after QML read the model. | Declare roles when making the model, as `list_model!` does. |
+| `image data is too short`, `image is larger than 32768 pixels a side` | `publish_image` with fewer than `width * height * 3` bytes, or a huge picture. | Check the sizes. |
+| `bad gadget name`, `gadget name is taken by another type` | A gadget declared with a name that isn't an identifier, or that is a type already: one of the bridge's (`int`, `string`...) or Qt's (`QSize`, `QColor`...). | Rename the struct. |
+| `gadget declared again with other fields` | Two gadgets of one name with different fields, such as two structs of one name in two crates. | Rename one. |
+| `gadget field of type void or object`, `gadget field declared twice` | A field that QML can't hold by value, or two fields of one name. | Fields are `bool int double string`, or gadgets declared before. |
+| `no such gadget` | A gadget's value, by a name that was never declared. | `gadget!` declares its struct when a signature first names it. A value put by hand before that needs `qt::declare_gadget` first. |
+| `wrong number of gadget fields`, `gadget field of the wrong type` | A gadget's value whose fields don't match its declaration. An int may stand for a double; nothing else converts. | Push the fields in order. With `gadget!` this can't happen. |
+| `not a gadget argument` | `rb_arg_gadget` on an argument that isn't a gadget. | Read each argument by its declared type. With `gadget!` this can't happen. |
+| `result of the wrong type` | A read or a method gave a gadget where its declaration says another type, or something else where it says a gadget. | Give the declared type. With `qobject!` this can't happen. |
+
+A program's own panics end with SIGILL, as every Rattle panic does. `Counter::changed(this, "cuont")`, a misspelt property, panics with `Counter has no property cuont`.
+
+## The program starts, but no window shows
+
+- `app.load_module(..)` returned `false` and `main` returned 1. Qt printed why just before. The usual causes:
+  - `module "common" is not installed`: the QML imports a module that isn't linked in. Add its `qml_module` to `cc_deps`.
+  - `No such file or directory` for `qrc:/qt/qml/<uri>/Main.qml`: `load_module` was given another URI than the module's. The default URI is the package's last folder.
+  - A QML error in `Main.qml`, with its line.
+- `ReferenceError: hello is not defined`: the object wasn't exposed under that name, or was exposed after loading.
+- Under WSL, `Could not load the Qt platform plugin "xcb"`: install `libxcb-cursor0`, or use WSLg's Wayland with `QT_QPA_PLATFORM=wayland`.
+
+## The program crashes
+
+- **SIGSEGV deep in Qt, at start or when a window opens:** the stack is too small. Qt runs on `main`'s stack, with `foreign_stack` bytes (4 MiB). Raise it in `rattle_qt_app`, and check `ulimit -s`, which it comes out of.
+- **SIGILL:** a Rattle panic, such as an index out of range or an `unwrap()` of `None`. The message is printed above.
+- **SIGABRT with `rattlebridge:`:** see the table above.
+
+## QML doesn't update
+
+- A property's getter changed its answer, but nothing told QML: call `Type::changed(this, "name")` after the change, or `changed_all(this)`.
+- A model's rows changed: call `model.changed(first, last)`, or `model.reset()` when their number changed.
+- An `Image` keeps the old picture: give it `cache: false`, and change its URL after `?` each time, as `"image://rattle/render?" + frame`.
+- A notification from a worker thread shows on the next turn of the event loop, not at once. A check that reads right after starting work has to wait for it, with a `Connections` or a `Timer`.
+
+## Slower than Rattle's own programs
+
+A program on the bridge is an unproved build. C calls back into it, and Rattle's verdict, which compiles a proved program whole, refuses a program with `extern "C" fn`s. Code built unproved runs slower, even code from proved crates.
+
+On a 22-thread laptop, the ray tracer's fast renderer drew the room at 960 × 540 in 16–20 s in Rattle's proved demo, and in 33–47 s in the same demo built unproved, with no Qt. The viewer's last pass at that size took 42–57 s, in the same range, so the cost is the unproved build and not the bridge. `whole_program = True` made no consistent difference.
+
+Work that needs a verdict's speed has to run in a separate, proved program.
+
+## Building
+
+- **`No Qt 6 found`**: run `scripts/setup_bazel.sh`, or set `QT6_DIR`.
+- **`Qt 6.4.2 found, and Qt 6.12 or newer is needed`**, or the runtime's `#error "The bridge needs Qt 6.12 or newer"`: the Qt found is too old, often a distribution's. Install Qt 6.12 under `~/Qt` ([getting-started.md](getting-started.md)) and run `scripts/setup_bazel.sh` again.
+- **`private/qmetaobjectbuilder_p.h: No such file`**: the system's Qt lacks its private headers. Install its private-headers package (`qt6-base-private-dev` on Debian and Ubuntu), or Qt under `~/Qt`, which has them.
+- **Bazel uses an old Qt after installing a new one**: run `scripts/setup_bazel.sh` again. It rewrites `user.bazelrc`, and Bazel finds Qt again.
+- **`third_party/rattle` is missing**: run `scripts/setup_bazel.sh`, with `RATTLE=path/to/rattle` if your checkout isn't at `~/rattle-src/rattle`.
+- **The Rattle programs don't build, and `third_party/rattle/build/rattle` is missing**: the Rattle compiler isn't bootstrapped yet. Until it is, `scripts/check_with_rustc.sh` checks the Rattle code with rustc, and `bazel test //bridge/...` checks the runtime.
+
+## Environment variables
+
+| Variable | |
+|---|---|
+| `RB_LOAD_QML=file.qml` | Loads this file in place of the program's QML, such as a check. `qml_test` sets it. |
+| `RB_QML_SOURCE=uri=dir[:uri=dir...]` | Loads a built-in module's QML from its source folder, so QML edits show on the next start without a rebuild. |
+| `RB_SCREENSHOT=file.png` | Saves the first window after `RB_SCREENSHOT_DELAY` ms (default 3000), then quits. |
+| `RB_FONT_DIR=dir` | Uses Segoe UI from this folder. Under WSL, Windows' own is used by default. |
+| `RB_RATTLE_DIR=dir` | The tracer's Rattle checkout, for the example's reference pictures. Default `~/rattle-src/rattle`. |
+| `QT_QPA_PLATFORM=offscreen` | Runs without a display, as the tests do. |
+| `QT6_DIR`, `RATTLE` | For `scripts/setup_bazel.sh`: which Qt, and which Rattle checkout. |

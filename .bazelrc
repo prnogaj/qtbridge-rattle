@@ -1,0 +1,7 @@
+# The demos are unproved programs, since foreign code calls into them. Checking the proofs of the
+# crates they use (the ray tracer's take hours) would add nothing to them, so this skips it.
+build --norun_validations
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+test --test_output=errors
+try-import %workspace%/user.bazelrc

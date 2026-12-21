@@ -1,0 +1,13 @@
+"""hello: the smallest bridge program. bazel run //apps/hello"""
+
+load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+
+# src/main.rt, with qml/ built in as qrc:/qt/qml/hello/.
+rattle_qt_app(name = "hello")
+
+qml_test(
+    name = "hello_test",
+    size = "small",
+    check = "tests/hello_check.qml",
+    program = ":hello",
+)

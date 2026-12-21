@@ -1,0 +1,12 @@
+"""qt: the Rattle crate for Qt Quick programs. `use qt::{App, Class, QObject, ...}`"""
+
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Qt calls into it, so nothing is proved about it. Its C functions come from //:bridge, which the
+# program links, which rattle_qt_app adds.
+rattle_library(
+    name = "qt",
+    cc_deps = [],
+    proved = False,
+    deps = ["@rattle//library/std"],
+)

@@ -1,0 +1,1019 @@
+//! qt: Qt Quick for Rattle programs, over the bridge's C ABI (bridge/include/rattlebridge.h).
+//!
+//! A program says what QML sees of a type with `qobject!`, makes an object of it, exposes the
+//! object to QML by name, and runs the QML module that `rattle_qt_app` built into it:
+//!
+//!     struct Hello { clicks: i64 }
+//!
+//!     qt::qobject! {
+//!         Hello {
+//!             properties { clicks: i64 }
+//!             methods { click() }
+//!         }
+//!     }
+//!
+//!     impl Hello {
+//!         fn clicks(&self) -> i64 { self.clicks }
+//!
+//!         fn click(&mut self, this: &qt::Object) {
+//!             self.clicks += 1;
+//!             Hello::changed(this, "clicks");
+//!         }
+//!     }
+//!
+//!     fn main() -> u8 {
+//!         let app = qt::App::new();
+//!         Hello { clicks: 0 }.into_object().expose("hello");
+//!         if !app.load_module("hello") {
+//!             return 1;
+//!         }
+//!         app.run()
+//!     }
+//!
+//! `list_model!` does the same for the rows of a list model, and `gadget!` makes a struct a value
+//! that QML holds and changes field by field, as a C++ Q_GADGET. Below the macros, `Class`,
+//! `QObject` and `ListModel` describe classes at run time, by signature strings and ids.
+//!
+//! The bridge keeps these rules, and aborts with a message when a program breaks one:
+//!
+//! - Threads. QML calls objects on the GUI thread, the one that made the `App`, one call at a
+//!   time. `Object` and `Model` may be sent to other threads to notify, emit, reset and change
+//!   from there; QML hears of it on the GUI thread. Objects, models and `expose` belong to the
+//!   GUI thread.
+//! - Re-entrancy. QML never calls an object while one of its methods runs: what a method
+//!   notifies or emits reaches QML after the method returns. `expose` and `App::load` run QML at
+//!   once, so they can't be called from inside a method.
+//! - Lifetime. Objects and models live until the process exits. QML's collector never takes
+//!   them.
+//! - Panics. A panic, in a method or anywhere, aborts the process, as Rattle's panics do.
+//! - Integers. QML's int has 32 bits: an i64 outside its range reaches QML clamped.
+
+#![dialect(Rust)]
+
+// ---- The bridge's C ABI ----------------------------------------------------------
+//
+// Its handles are opaque, so they cross as byte pointers.
+
+type Handle = *mut u8;
+type RawArgs = *const u8;
+type RawRet = *mut u8;
+type ReadFn = extern "C" fn(Handle, u32, RawRet);
+type WriteFn = extern "C" fn(Handle, u32, RawArgs);
+type InvokeFn = extern "C" fn(Handle, u32, RawArgs, RawRet);
+type DropFn = extern "C" fn(Handle);
+type RowsFn = extern "C" fn(Handle) -> u64;
+type DataFn = extern "C" fn(Handle, u64, u32, RawRet);
+
+unsafe extern "C" {
+    safe fn rb_app_init();
+    safe fn rb_app_load(url: &[u8]) -> bool;
+    safe fn rb_app_exec() -> i32;
+
+    safe fn rb_class_new(name: &[u8]) -> Handle;
+    safe fn rb_class_property(class: Handle, decl: &[u8], writable: bool) -> u32;
+    safe fn rb_class_signal(class: Handle, decl: &[u8]) -> u32;
+    safe fn rb_class_method(class: Handle, decl: &[u8]) -> u32;
+    safe fn rb_class_handlers(class: Handle, read: ReadFn, write: Option<WriteFn>, invoke: InvokeFn, drop: Option<DropFn>);
+    safe fn rb_object_new(class: Handle, ctx: Handle) -> Handle;
+    safe fn rb_expose(name: &[u8], object: Handle);
+    safe fn rb_notify(object: Handle, property: u32);
+    safe fn rb_emit(object: Handle, signal: u32, args: Handle);
+
+    safe fn rb_model_new(ctx: Handle, rows: RowsFn, data: DataFn, drop: Option<DropFn>) -> Handle;
+    safe fn rb_model_role(model: Handle, name: &[u8]) -> u32;
+    safe fn rb_model_reset(model: Handle);
+    safe fn rb_model_changed(model: Handle, first: u64, last: u64);
+
+    safe fn rb_arg_count(args: RawArgs) -> usize;
+    safe fn rb_arg_bool(args: RawArgs, index: usize) -> bool;
+    safe fn rb_arg_int(args: RawArgs, index: usize) -> i64;
+    safe fn rb_arg_double(args: RawArgs, index: usize) -> f64;
+    safe fn rb_arg_string_len(args: RawArgs, index: usize) -> usize;
+    safe fn rb_arg_string(args: RawArgs, index: usize, buf: &mut [u8]) -> usize;
+
+    safe fn rb_ret_bool(out: RawRet, value: bool);
+    safe fn rb_ret_int(out: RawRet, value: i64);
+    safe fn rb_ret_double(out: RawRet, value: f64);
+    safe fn rb_ret_string(out: RawRet, utf8: &[u8]);
+    safe fn rb_ret_object(out: RawRet, object: Handle);
+
+    safe fn rb_args_new() -> Handle;
+    safe fn rb_push_bool(args: Handle, value: bool);
+    safe fn rb_push_int(args: Handle, value: i64);
+    safe fn rb_push_double(args: Handle, value: f64);
+    safe fn rb_push_string(args: Handle, utf8: &[u8]);
+
+    safe fn rb_gadget_declare(name: &[u8], fields: &[u8]);
+    safe fn rb_ret_gadget(out: RawRet, name: &[u8], fields: Handle);
+    safe fn rb_push_gadget(args: Handle, name: &[u8], fields: Handle);
+    safe fn rb_arg_gadget(args: RawArgs, index: usize) -> RawArgs;
+
+    safe fn rb_image_publish(name: &[u8], width: u32, height: u32, rgb: &[u8]);
+    safe fn rb_now() -> f64;
+}
+
+// ---- The application -------------------------------------------------------------
+
+/// The Qt application and its QML engine. A program makes it first, on its main thread, which
+/// becomes the GUI thread, and makes one: once `run` returns, the application is over, and making
+/// another aborts.
+pub struct App {
+    _private: (),
+}
+
+impl App {
+    /// Makes the application, with the process's arguments.
+    pub fn new() -> App {
+        rb_app_init();
+        App { _private: () }
+    }
+
+    /// Loads QML from a URL such as "qrc:/qt/qml/hello/Main.qml", or from a file path.
+    /// Returns whether it made a window or another root object.
+    pub fn load(&self, url: &str) -> bool {
+        rb_app_load(url.as_bytes())
+    }
+
+    /// Loads the Main.qml of a QML module built into the program, such as rattle_qt_app's.
+    pub fn load_module(&self, uri: &str) -> bool {
+        let mut url = String::from("qrc:/qt/qml/");
+        for c in uri.chars() {
+            url.push(if c == '.' { '/' } else { c });
+        }
+        url.push_str("/Main.qml");
+        self.load(&url)
+    }
+
+    /// Runs the event loop until the last window closes, and gives the exit status.
+    pub fn run(self) -> u8 {
+        let status = rb_app_exec();
+        if status >= 0 && status <= 255 {
+            status as u8
+        } else {
+            1
+        }
+    }
+}
+
+// ---- Objects ---------------------------------------------------------------------
+
+/// What an object of a `Class` does when QML reads a property, writes one, or calls a method.
+/// `this` is the object itself, to notify and emit with.
+pub trait QObject {
+    /// QML reads a property: put its value in `out`.
+    fn read(&self, this: &Object, property: u32, out: &mut Ret);
+
+    /// QML writes a property declared with `Class::writable`. Its new value is `value.int(0)`
+    /// or the like, by its type.
+    fn write(&mut self, this: &Object, property: u32, value: &Args) {
+        let _ = (this, property, value);
+    }
+
+    /// QML calls a method: its arguments are in `args`, and a result goes in `out`.
+    fn invoke(&mut self, this: &Object, method: u32, args: &Args, out: &mut Ret);
+}
+
+/// A class that QML sees, described by signatures. Their types are void, bool, int, double,
+/// string, object, and the names of declared gadgets. Declare all of it before its first
+/// object, which seals it.
+pub struct Class {
+    raw: Handle,
+}
+
+impl Class {
+    pub fn new(name: &str) -> Class {
+        let raw = rb_class_new(name.as_bytes());
+        rb_class_handlers(raw, read_slot, Some(write_slot), invoke_slot, Some(drop_slot));
+        Class { raw }
+    }
+
+    /// A property that QML only reads, as "int generation". Gives its id.
+    pub fn property(&self, decl: &str) -> u32 {
+        rb_class_property(self.raw, decl.as_bytes(), false)
+    }
+
+    /// A property that QML can also write, as "bool wrap". Gives its id.
+    pub fn writable(&self, decl: &str) -> u32 {
+        rb_class_property(self.raw, decl.as_bytes(), true)
+    }
+
+    /// A signal, as "settled(int generation, int period)". Gives its id.
+    pub fn signal(&self, decl: &str) -> u32 {
+        rb_class_signal(self.raw, decl.as_bytes())
+    }
+
+    /// A method, as "void place(string pattern)". Gives its id.
+    pub fn method(&self, decl: &str) -> u32 {
+        rb_class_method(self.raw, decl.as_bytes())
+    }
+
+    /// An object of the class, which `value` runs. It lives until the process exits. Call it on
+    /// the GUI thread.
+    pub fn create<T: QObject + 'static>(&self, value: T) -> Object {
+        let inner: Box<dyn QObject> = Box::new(value);
+        let slot = Box::into_raw(Box::new(Slot { object: Object { raw: std::ptr::null_mut() }, inner }));
+        let object = Object { raw: rb_object_new(self.raw, slot as Handle) };
+        unsafe {
+            (*slot).object = object;
+        }
+        object
+    }
+}
+
+/// A live object that QML can see: one of a `Class`, or a `Model`'s.
+#[derive(Clone, Copy)]
+pub struct Object {
+    raw: Handle,
+}
+
+// The bridge's notify and emit may be called from any thread.
+unsafe impl Send for Object {}
+unsafe impl Sync for Object {}
+
+impl Object {
+    /// Makes the object a global of the QML engine, under `name`. Call it on the GUI thread,
+    /// before loading the QML that uses it.
+    pub fn expose(&self, name: &str) {
+        rb_expose(name.as_bytes(), self.raw);
+    }
+
+    /// Tells QML that a property changed, so its bindings read it again.
+    pub fn notify(&self, property: u32) {
+        rb_notify(self.raw, property);
+    }
+
+    /// Emits a declared signal with its arguments, as `&[Arg::Int(generation), Arg::Int(period)]`.
+    pub fn emit(&self, signal: u32, args: &[Arg]) {
+        let raw = rb_args_new();
+        for arg in args {
+            push_arg(raw, arg);
+        }
+        rb_emit(self.raw, signal, raw);
+    }
+}
+
+/// An argument of a signal, or a field of a gadget.
+pub enum Arg<'a> {
+    Bool(bool),
+    Int(i64),
+    Double(f64),
+    Str(&'a str),
+    Gadget(&'a dyn Gadget),
+}
+
+fn push_arg(raw: Handle, arg: &Arg) {
+    match arg {
+        Arg::Bool(value) => rb_push_bool(raw, *value),
+        Arg::Int(value) => rb_push_int(raw, *value),
+        Arg::Double(value) => rb_push_double(raw, *value),
+        Arg::Str(text) => rb_push_string(raw, text.as_bytes()),
+        Arg::Gadget(value) => rb_push_gadget(raw, value.gadget_name().as_bytes(), fields_of(*value)),
+    }
+}
+
+// ---- Gadgets ---------------------------------------------------------------------
+
+/// A struct that QML holds by value, as it holds a C++ Q_GADGET: it reads and writes the fields
+/// by name. `gadget!` writes this for a struct, and declares it.
+pub trait Gadget {
+    /// Its name in signatures, as "Size".
+    fn gadget_name(&self) -> &'static str;
+
+    /// Pushes its fields, in the order of its declaration.
+    fn gadget_fields(&self, out: &mut Fields);
+}
+
+/// The fields of a gadget's value, as `Gadget::gadget_fields` pushes them.
+pub struct Fields {
+    raw: Handle,
+}
+
+impl Fields {
+    pub fn push(&mut self, field: &Arg) {
+        push_arg(self.raw, field);
+    }
+}
+
+fn fields_of(value: &dyn Gadget) -> Handle {
+    let mut fields = Fields { raw: rb_args_new() };
+    value.gadget_fields(&mut fields);
+    fields.raw
+}
+
+/// Declares a gadget by its name and fields, as `declare_gadget("Size", "int width, int height")`.
+/// Fields are bool, int, double, string, or gadgets declared before. Declaring one again with the
+/// same fields does nothing. `gadget!` does this for its struct when a signature first names it.
+pub fn declare_gadget(name: &str, fields: &str) {
+    rb_gadget_declare(name.as_bytes(), fields.as_bytes());
+}
+
+/// The arguments of a call from QML, or the value of a write, by position.
+pub struct Args {
+    raw: RawArgs,
+}
+
+impl Args {
+    pub fn len(&self) -> usize {
+        rb_arg_count(self.raw)
+    }
+
+    pub fn bool(&self, index: usize) -> bool {
+        rb_arg_bool(self.raw, index)
+    }
+
+    pub fn int(&self, index: usize) -> i64 {
+        rb_arg_int(self.raw, index)
+    }
+
+    pub fn double(&self, index: usize) -> f64 {
+        rb_arg_double(self.raw, index)
+    }
+
+    pub fn string(&self, index: usize) -> String {
+        let mut bytes = vec![0u8; rb_arg_string_len(self.raw, index)];
+        let copied = rb_arg_string(self.raw, index, bytes.as_mut_slice());
+        bytes.truncate(copied);
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+
+    // Reads the fields of a gadget argument, for `gadget!`'s `take`. They belong to these arguments,
+    // so `read` only borrows them, and they can't outlive the call.
+    #[doc(hidden)]
+    pub fn __gadget<T, F: FnOnce(&Args) -> T>(&self, index: usize, read: F) -> T {
+        let fields = Args { raw: rb_arg_gadget(self.raw, index) };
+        read(&fields)
+    }
+}
+
+/// Where a read, a call or a model's data puts its value.
+pub struct Ret {
+    raw: RawRet,
+}
+
+impl Ret {
+    pub fn bool(&mut self, value: bool) {
+        rb_ret_bool(self.raw, value);
+    }
+
+    pub fn int(&mut self, value: i64) {
+        rb_ret_int(self.raw, value);
+    }
+
+    pub fn double(&mut self, value: f64) {
+        rb_ret_double(self.raw, value);
+    }
+
+    pub fn string(&mut self, value: &str) {
+        rb_ret_string(self.raw, value.as_bytes());
+    }
+
+    pub fn object(&mut self, value: &Object) {
+        rb_ret_object(self.raw, value.raw);
+    }
+
+    pub fn gadget(&mut self, value: &dyn Gadget) {
+        rb_ret_gadget(self.raw, value.gadget_name().as_bytes(), fields_of(value));
+    }
+}
+
+// ---- Values ----------------------------------------------------------------------
+//
+// How Rattle's types meet QML's, for `qobject!`: bool is bool, int is i64 (or i32), double is
+// f64, string is String, object is Object or Model, void is (), and a struct that `gadget!`
+// declares is the gadget of its name.
+
+/// A Rattle type that QML has a name for.
+pub trait QmlType {
+    /// Its name in a signature, such as "int".
+    fn qml_type() -> &'static str;
+}
+
+/// A value that a property or a method can give QML.
+pub trait ToQml: QmlType {
+    fn put(&self, out: &mut Ret);
+}
+
+/// A value that QML can pass to a method or write to a property.
+pub trait FromQml: QmlType {
+    fn take(args: &Args, index: usize) -> Self;
+}
+
+/// A value that a signal can carry.
+pub trait ToArg: QmlType {
+    fn arg(&self) -> Arg<'_>;
+}
+
+impl QmlType for () {
+    fn qml_type() -> &'static str {
+        "void"
+    }
+}
+
+impl ToQml for () {
+    fn put(&self, _out: &mut Ret) {}
+}
+
+impl QmlType for bool {
+    fn qml_type() -> &'static str {
+        "bool"
+    }
+}
+
+impl ToQml for bool {
+    fn put(&self, out: &mut Ret) {
+        out.bool(*self);
+    }
+}
+
+impl FromQml for bool {
+    fn take(args: &Args, index: usize) -> bool {
+        args.bool(index)
+    }
+}
+
+impl ToArg for bool {
+    fn arg(&self) -> Arg<'_> {
+        Arg::Bool(*self)
+    }
+}
+
+impl QmlType for i64 {
+    fn qml_type() -> &'static str {
+        "int"
+    }
+}
+
+impl ToQml for i64 {
+    fn put(&self, out: &mut Ret) {
+        out.int(*self);
+    }
+}
+
+impl FromQml for i64 {
+    fn take(args: &Args, index: usize) -> i64 {
+        args.int(index)
+    }
+}
+
+impl ToArg for i64 {
+    fn arg(&self) -> Arg<'_> {
+        Arg::Int(*self)
+    }
+}
+
+impl QmlType for i32 {
+    fn qml_type() -> &'static str {
+        "int"
+    }
+}
+
+impl ToQml for i32 {
+    fn put(&self, out: &mut Ret) {
+        out.int(*self as i64);
+    }
+}
+
+impl FromQml for i32 {
+    fn take(args: &Args, index: usize) -> i32 {
+        args.int(index) as i32
+    }
+}
+
+impl ToArg for i32 {
+    fn arg(&self) -> Arg<'_> {
+        Arg::Int(*self as i64)
+    }
+}
+
+impl QmlType for f64 {
+    fn qml_type() -> &'static str {
+        "double"
+    }
+}
+
+impl ToQml for f64 {
+    fn put(&self, out: &mut Ret) {
+        out.double(*self);
+    }
+}
+
+impl FromQml for f64 {
+    fn take(args: &Args, index: usize) -> f64 {
+        args.double(index)
+    }
+}
+
+impl ToArg for f64 {
+    fn arg(&self) -> Arg<'_> {
+        Arg::Double(*self)
+    }
+}
+
+impl QmlType for String {
+    fn qml_type() -> &'static str {
+        "string"
+    }
+}
+
+impl ToQml for String {
+    fn put(&self, out: &mut Ret) {
+        out.string(self.as_str());
+    }
+}
+
+impl FromQml for String {
+    fn take(args: &Args, index: usize) -> String {
+        args.string(index)
+    }
+}
+
+impl ToArg for String {
+    fn arg(&self) -> Arg<'_> {
+        Arg::Str(self.as_str())
+    }
+}
+
+impl QmlType for Object {
+    fn qml_type() -> &'static str {
+        "object"
+    }
+}
+
+impl ToQml for Object {
+    fn put(&self, out: &mut Ret) {
+        out.object(self);
+    }
+}
+
+impl QmlType for Model {
+    fn qml_type() -> &'static str {
+        "object"
+    }
+}
+
+impl ToQml for Model {
+    fn put(&self, out: &mut Ret) {
+        out.object(&self.object);
+    }
+}
+
+// Signatures that `qobject!` writes, as "int clicks" and "bool fits(int columns, int rows)".
+
+#[doc(hidden)]
+pub fn __typed(qml_type: &str, name: &str) -> String {
+    let mut text = String::from(qml_type);
+    text.push(' ');
+    text.push_str(name);
+    text
+}
+
+#[doc(hidden)]
+pub fn __call(head: String, params: &[String]) -> String {
+    let mut text = head;
+    text.push('(');
+    let mut first = true;
+    for param in params {
+        if !first {
+            text.push_str(", ");
+        }
+        text.push_str(param.as_str());
+        first = false;
+    }
+    text.push(')');
+    text
+}
+
+// A gadget's fields, as "int width, int height".
+#[doc(hidden)]
+pub fn __list(fields: &[String]) -> String {
+    let mut text = String::new();
+    for field in fields {
+        if !text.is_empty() {
+            text.push_str(", ");
+        }
+        text.push_str(field.as_str());
+    }
+    text
+}
+
+// The position of the next field that `gadget!`'s `take` reads.
+#[doc(hidden)]
+pub fn __next(at: &mut usize) -> usize {
+    let index = *at;
+    *at += 1;
+    index
+}
+
+// What a `Class`'s object points to. Its callbacks find the value there.
+struct Slot {
+    object: Object,
+    inner: Box<dyn QObject>,
+}
+
+// The bridge calls an object's callbacks one at a time, on the GUI thread, and never while one
+// runs (see the crate's rules), so each callback may borrow the slot for its length.
+fn slot(ctx: Handle) -> &'static mut Slot {
+    unsafe { &mut *(ctx as *mut Slot) }
+}
+
+fn slot_ref(ctx: Handle) -> &'static Slot {
+    unsafe { &*(ctx as *const Slot) }
+}
+
+extern "C" fn read_slot(ctx: Handle, property: u32, out: RawRet) {
+    let slot = slot_ref(ctx);
+    let this = slot.object;
+    slot.inner.read(&this, property, &mut Ret { raw: out });
+}
+
+extern "C" fn write_slot(ctx: Handle, property: u32, value: RawArgs) {
+    let slot = slot(ctx);
+    let this = slot.object;
+    slot.inner.write(&this, property, &Args { raw: value });
+}
+
+extern "C" fn invoke_slot(ctx: Handle, method: u32, args: RawArgs, out: RawRet) {
+    let slot = slot(ctx);
+    let this = slot.object;
+    slot.inner.invoke(&this, method, &Args { raw: args }, &mut Ret { raw: out });
+}
+
+extern "C" fn drop_slot(ctx: Handle) {
+    unsafe {
+        drop(Box::from_raw(ctx as *mut Slot));
+    }
+}
+
+// ---- List models -----------------------------------------------------------------
+
+/// The rows of a list model, which QML delegates read by role name.
+pub trait ListModel {
+    fn rows(&self) -> u64;
+
+    /// A row's value for a role, by the role's id: its position in `model`'s `roles`.
+    fn data(&self, row: u64, role: u32, out: &mut Ret);
+}
+
+/// A list model for QML, such as a `Repeater`'s or a `ListView`'s. A property of type object
+/// gives it to QML, with `out.object(&model.object())`.
+#[derive(Clone, Copy)]
+pub struct Model {
+    object: Object,
+}
+
+/// Makes a model from `value`, with roles named in the order of their ids. It lives until the
+/// process exits. Call it on the GUI thread.
+pub fn model<T: ListModel + 'static>(value: T, roles: &[&str]) -> Model {
+    let rows: Box<dyn ListModel> = Box::new(value);
+    let ctx = Box::into_raw(Box::new(rows)) as Handle;
+    let object = Object { raw: rb_model_new(ctx, model_rows, model_data, Some(model_drop)) };
+    for role in roles {
+        rb_model_role(object.raw, role.as_bytes());
+    }
+    Model { object }
+}
+
+impl Model {
+    pub fn object(&self) -> Object {
+        self.object
+    }
+
+    /// Tells QML that the rows changed in number or all at once.
+    pub fn reset(&self) {
+        rb_model_reset(self.object.raw);
+    }
+
+    /// Tells QML that the rows from `first` to `last`, both included, changed.
+    pub fn changed(&self, first: u64, last: u64) {
+        rb_model_changed(self.object.raw, first, last);
+    }
+}
+
+fn rows_of(ctx: Handle) -> &'static Box<dyn ListModel> {
+    unsafe { &*(ctx as *const Box<dyn ListModel>) }
+}
+
+extern "C" fn model_rows(ctx: Handle) -> u64 {
+    rows_of(ctx).rows()
+}
+
+extern "C" fn model_data(ctx: Handle, row: u64, role: u32, out: RawRet) {
+    rows_of(ctx).data(row, role, &mut Ret { raw: out });
+}
+
+extern "C" fn model_drop(ctx: Handle) {
+    unsafe {
+        drop(Box::from_raw(ctx as *mut Box<dyn ListModel>));
+    }
+}
+
+// ---- Pictures and time -----------------------------------------------------------
+
+/// Publishes an RGB picture, 3 bytes a pixel with rows packed, under `name`. QML shows it with
+/// `Image { source: "image://rattle/<name>?" + n; cache: false }`, changing n to reload.
+/// May be called from any thread.
+pub fn publish_image(name: &str, width: u32, height: u32, rgb: &[u8]) {
+    rb_image_publish(name.as_bytes(), width, height, rgb);
+}
+
+/// Seconds on a monotonic clock.
+pub fn now() -> f64 {
+    rb_now()
+}
+
+// ---- qobject! and list_model! ----------------------------------------------------
+
+/// Declares what QML sees of a type, and runs its objects with the type's own methods:
+///
+///     struct Counter { count: i64, step: i64 }
+///
+///     qt::qobject! {
+///         Counter {
+///             properties { count: i64, is_even as isEven: bool }
+///             writable { step: i64 => set_step }
+///             signals { wrapped(count: i64) }
+///             methods { bump(), add(amount: i64) -> i64 }
+///         }
+///     }
+///
+/// Each section may be left out, and those present come in this order. It writes:
+///
+/// - `impl QObject for Counter`. QML's read of a property runs the method of its name, as
+///   `fn count(&self) -> i64`, and a write runs its setter, as
+///   `fn set_step(&mut self, this: &Object, step: i64)`. A writable property has a getter too.
+///   A call of QML's runs the method of its name, given `this` first, as
+///   `fn add(&mut self, this: &Object, amount: i64) -> i64`.
+/// - `Counter::class()`, the `Class` that QML sees, named "Counter", and
+///   `counter.into_object()`, which makes the one object of a class of its own.
+/// - `Counter::wrapped(this, count)` for each signal, which emits it.
+/// - `Counter::changed(this, "count")`, which tells QML that a property changed, by its name in
+///   Rattle, and `Counter::changed_all(this)`. A name that isn't a property's panics.
+///
+/// `name as qmlName` gives a property, signal or method another name in QML, such as one in
+/// camelCase. Types are Rattle's, which `QmlType` names for QML: bool, i64 or i32, f64, String,
+/// Object or Model, and structs that `gadget!` declares. A method with no `->` is void.
+#[macro_export]
+macro_rules! qobject {
+    (@name $name:ident) => { stringify!($name) };
+    (@name $name:ident $qml:ident) => { stringify!($qml) };
+    (@returns) => { "void" };
+    (@returns $ret:ty) => { <$ret as $crate::QmlType>::qml_type() };
+
+    (
+        $ty:ident {
+            $( properties { $( $prop:ident $( as $prop_qml:ident )? : $prop_ty:ty ),* $(,)? } )?
+            $( writable { $( $wprop:ident $( as $wprop_qml:ident )? : $wprop_ty:ty => $setter:ident ),* $(,)? } )?
+            $( signals { $( $signal:ident $( as $signal_qml:ident )? ( $( $sarg:ident : $sarg_ty:ty ),* $(,)? ) ),* $(,)? } )?
+            $( methods { $( $method:ident $( as $method_qml:ident )? ( $( $marg:ident : $marg_ty:ty ),* $(,)? ) $( -> $ret:ty )? ),* $(,)? } )?
+        }
+    ) => {
+        // Ids are counted as `class` declares them: read-only properties, then writable ones,
+        // signals, and methods, each from 0.
+        impl $ty {
+            /// The class that QML sees. Make it once, and each object with `create`.
+            pub fn class() -> $crate::Class {
+                let class = $crate::Class::new(stringify!($ty));
+                $( $(
+                    class.property(&$crate::__typed(
+                        <$prop_ty as $crate::QmlType>::qml_type(),
+                        $crate::qobject!(@name $prop $( $prop_qml )?),
+                    ));
+                )* )?
+                $( $(
+                    class.writable(&$crate::__typed(
+                        <$wprop_ty as $crate::QmlType>::qml_type(),
+                        $crate::qobject!(@name $wprop $( $wprop_qml )?),
+                    ));
+                )* )?
+                $( $(
+                    class.signal(&$crate::__call(
+                        String::from($crate::qobject!(@name $signal $( $signal_qml )?)),
+                        &[$( $crate::__typed(<$sarg_ty as $crate::QmlType>::qml_type(), stringify!($sarg)) ),*],
+                    ));
+                )* )?
+                $( $(
+                    class.method(&$crate::__call(
+                        $crate::__typed(
+                            $crate::qobject!(@returns $( $ret )?),
+                            $crate::qobject!(@name $method $( $method_qml )?),
+                        ),
+                        &[$( $crate::__typed(<$marg_ty as $crate::QmlType>::qml_type(), stringify!($marg)) ),*],
+                    ));
+                )* )?
+                class
+            }
+
+            /// The one object of a class of its own, run by this value. For several objects of
+            /// one class, make the class once with `class()`, and each with its `create`.
+            pub fn into_object(self) -> $crate::Object {
+                Self::class().create(self)
+            }
+
+            /// Tells QML that the property of this name (its name in Rattle) changed.
+            pub fn changed(this: &$crate::Object, property: &str) {
+                let mut id = 0u32;
+                $( $( if property == stringify!($prop) { this.notify(id); return; } id += 1; )* )?
+                $( $( if property == stringify!($wprop) { this.notify(id); return; } id += 1; )* )?
+                panic!("{} has no property {} among its {}", stringify!($ty), property, id);
+            }
+
+            /// Tells QML that every property changed.
+            pub fn changed_all(this: &$crate::Object) {
+                let mut id = 0u32;
+                $( $( let _ = stringify!($prop); this.notify(id); id += 1; )* )?
+                $( $( let _ = stringify!($wprop); this.notify(id); id += 1; )* )?
+                let _ = (this, id);
+            }
+
+            #[doc(hidden)]
+            pub fn __signal(name: &str) -> u32 {
+                let mut id = 0u32;
+                $( $( if name == stringify!($signal) { return id; } id += 1; )* )?
+                let _ = name;
+                id
+            }
+
+            $( $(
+                /// Emits this signal. It may be called from any thread.
+                pub fn $signal(this: &$crate::Object $( , $sarg: $sarg_ty )*) {
+                    this.emit(Self::__signal(stringify!($signal)), &[$( $crate::ToArg::arg(&$sarg) ),*]);
+                }
+            )* )?
+        }
+
+        impl $crate::QObject for $ty {
+            fn read(&self, _this: &$crate::Object, property: u32, out: &mut $crate::Ret) {
+                let mut id = 0u32;
+                $( $( if property == id { $crate::ToQml::put(&self.$prop(), out); return; } id += 1; )* )?
+                $( $( if property == id { $crate::ToQml::put(&self.$wprop(), out); return; } id += 1; )* )?
+                let _ = (out, id);
+            }
+
+            fn write(&mut self, this: &$crate::Object, property: u32, value: &$crate::Args) {
+                let mut id = 0u32;
+                $( $( let _ = stringify!($prop); id += 1; )* )?
+                $( $(
+                    if property == id {
+                        let new_value = <$wprop_ty as $crate::FromQml>::take(value, 0);
+                        self.$setter(this, new_value);
+                        return;
+                    }
+                    id += 1;
+                )* )?
+                let _ = (this, value, id);
+            }
+
+            fn invoke(&mut self, this: &$crate::Object, method: u32, args: &$crate::Args, out: &mut $crate::Ret) {
+                let mut id = 0u32;
+                $( $(
+                    if method == id {
+                        let mut index = 0usize;
+                        $(
+                            let $marg = <$marg_ty as $crate::FromQml>::take(args, index);
+                            index += 1;
+                        )*
+                        let _ = index;
+                        let result = self.$method(this $( , $marg )*);
+                        $crate::ToQml::put(&result, out);
+                        return;
+                    }
+                    id += 1;
+                )* )?
+                let _ = (this, args, out, id);
+            }
+        }
+    };
+}
+
+/// Declares the roles of a list model, which QML's delegates read by name, and serves them with
+/// the type's own methods:
+///
+///     struct Cells { world: Rc<RefCell<World>> }
+///
+///     qt::list_model! {
+///         Cells {
+///             roles { alive: bool, age: i64 }
+///         }
+///     }
+///
+/// A delegate's `alive` runs `fn alive(&self, row: usize) -> bool`, for a row below
+/// `fn row_count(&self) -> usize`. It writes `impl ListModel for Cells`, and
+/// `cells.into_model()`, which makes the `Model` that a property gives QML. `name as qmlName`
+/// gives a role another name in QML.
+#[macro_export]
+macro_rules! list_model {
+    (
+        $ty:ident {
+            roles { $( $role:ident $( as $role_qml:ident )? : $role_ty:ty ),* $(,)? }
+        }
+    ) => {
+        impl $ty {
+            /// A list model for QML, run by this value.
+            pub fn into_model(self) -> $crate::Model {
+                // Declares the gadgets among the roles' types.
+                $( let _ = <$role_ty as $crate::QmlType>::qml_type(); )*
+                $crate::model(self, &[$( $crate::qobject!(@name $role $( $role_qml )?) ),*])
+            }
+        }
+
+        impl $crate::ListModel for $ty {
+            fn rows(&self) -> u64 {
+                self.row_count() as u64
+            }
+
+            fn data(&self, row: u64, role: u32, out: &mut $crate::Ret) {
+                // A delegate may ask for a row that a change has just taken away.
+                if row >= self.row_count() as u64 {
+                    return;
+                }
+                let row = row as usize;
+                let mut id = 0u32;
+                $(
+                    if role == id {
+                        let value: $role_ty = self.$role(row);
+                        $crate::ToQml::put(&value, out);
+                        return;
+                    }
+                    id += 1;
+                )*
+                let _ = (out, id);
+            }
+        }
+    };
+}
+
+/// Makes a struct a gadget: a value that QML holds, as it holds a C++ Q_GADGET, and whose fields
+/// it reads and writes by name:
+///
+///     #[derive(Clone)]
+///     struct Size { width: i64, height: i64 }
+///
+///     qt::gadget! {
+///         Size { width: i64, height: i64 }
+///     }
+///
+/// It lists every field of the struct, with its type: bool, i64 or i32, f64, String, or another
+/// gadget. `qobject!` may then use the struct as a property's, an argument's, a result's or a
+/// signal's type, and `list_model!` as a role's. A field that QML writes through a writable
+/// property, as `counter.size.width = 3`, calls the property's setter with the whole new value.
+/// `name as qmlName` gives a field another name in QML.
+///
+/// It writes `impl Gadget for Size`, and `QmlType`, `ToQml`, `FromQml` and `ToArg` for it. Its
+/// `qml_type()` declares the gadget to the bridge, the first time a signature names it.
+#[macro_export]
+macro_rules! gadget {
+    (
+        $ty:ident { $( $field:ident $( as $field_qml:ident )? : $field_ty:ty ),* $(,)? }
+    ) => {
+        impl $crate::Gadget for $ty {
+            fn gadget_name(&self) -> &'static str {
+                stringify!($ty)
+            }
+
+            fn gadget_fields(&self, out: &mut $crate::Fields) {
+                $( out.push(&$crate::ToArg::arg(&self.$field)); )*
+                let _ = out;
+            }
+        }
+
+        impl $crate::QmlType for $ty {
+            fn qml_type() -> &'static str {
+                $crate::declare_gadget(
+                    stringify!($ty),
+                    &$crate::__list(&[$(
+                        $crate::__typed(
+                            <$field_ty as $crate::QmlType>::qml_type(),
+                            $crate::qobject!(@name $field $( $field_qml )?),
+                        )
+                    ),*]),
+                );
+                stringify!($ty)
+            }
+        }
+
+        impl $crate::ToQml for $ty {
+            fn put(&self, out: &mut $crate::Ret) {
+                out.gadget(self);
+            }
+        }
+
+        impl $crate::ToArg for $ty {
+            fn arg(&self) -> $crate::Arg<'_> {
+                $crate::Arg::Gadget(self)
+            }
+        }
+
+        impl $crate::FromQml for $ty {
+            fn take(args: &$crate::Args, index: usize) -> $ty {
+                args.__gadget(index, |fields: &$crate::Args| {
+                    let mut at = 0usize;
+                    let value = $ty {
+                        $( $field: <$field_ty as $crate::FromQml>::take(fields, $crate::__next(&mut at)) ),*
+                    };
+                    let _ = (fields, at);
+                    value
+                })
+            }
+        }
+    };
+}
