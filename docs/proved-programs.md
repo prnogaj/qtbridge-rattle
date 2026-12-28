@@ -45,11 +45,11 @@ Its contracts are the protocol, so a program that breaks it doesn't build:
 
 `main` keeps its contract if the axioms hold. The axioms are the contracts of the bridge's C functions, and `bazel build` lists them in `NAME.verdict.axioms`. Nobody has proved those of the C++ in [runtime.cpp](../bridge/src/runtime.cpp): [bridge/tests/misuse.c](../bridge/tests/misuse.c) breaks each rule that they rely on, to see that the bridge aborts rather than going on.
 
-What each function promises is proved too, such as `Tally`'s invariant and that `serve` never panics. The setup, `init`, `object` and `start`, may abort, as on a member that it can't read.
+What each function promises is proved too. In both programs, `serve` never panics, whatever QML does. Tally's count stays within its limit. In Life, each answer ends, and `World::step` gives the next generation as [specs/Lib.antt](../demos/life/rules/specs/Lib.antt) states Conway's rule. The setup, `init`, `object` and `start`, may abort, as on a member that it can't read.
 
 The verdict doesn't cover:
 
-- **Panics, where nothing says `never_panics`.** Life's `World` is proved free of undefined behavior, but may panic. `answer` in `main.rt` promises only that each event is answered.
+- **Running out of memory or stack.** Either ends the program, and no contract here rules it out.
 - **A signal's arguments.** If they don't fit its declaration, the bridge warns and emits nothing, and `emit` returns false.
 - **The QML.** [Verify](verification.md) checks some of it.
 - **That a member's number is the one you meant.** `COUNT` is 0 because `count` is declared first. The program's QML check tests that.
@@ -58,7 +58,7 @@ The verdict doesn't cover:
 ## Limits
 
 - There are no gadgets or pictures yet, methods take at most four arguments, and a program can tell QML of a change only while it answers an event. So a worker thread can't.
-- Each read switches stacks twice. A step of Life with 6,000 cells took about 15 ms, against 9 ms with callbacks.
+- Each read switches stacks twice. A step of Life with 6,000 cells takes 10 to 14 ms, against about 9 ms with callbacks.
 - Rattle's arithmetic refuses NaN, and QML may pass it. So check a `double` before computing with it. Comparing is fine.
 - Everything runs on one thread, so a long answer stalls the window.
 - JavaScript may recurse 1000 deep, unless `QV4_MAX_CALL_DEPTH` says otherwise. Qt runs on a stack of its own, whose bounds its JavaScript engine can't find, so it counts calls instead.

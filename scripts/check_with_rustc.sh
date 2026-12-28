@@ -38,10 +38,10 @@ as_rust() {
   fi
 }
 
-# A plain Rattle module as Rust: without the lines that are its clauses, ghost imports and marks.
+# A plain Rattle module as Rust: without the lines that are its clauses, ghost imports and fields, and marks.
 without_contracts() {
-  sed -E -e '/^\s*(requires|ensures)( [a-z_]+)? \{.*\}$/d' -e '/^ghost \{.*\};$/d' \
-    -e '/^\s*#\[(total|never_panics)\]$/d' "$1" >"$2"
+  sed -E -e '/^\s*(requires|ensures)( [a-z_]+)? \{.*\}$/d' -e '/^\s*ghost .*\}[;,]$/d' \
+    -e '/^\s*#!?\[(total|never_panics|partial|derive\(Drop\))\]$/d' -e '/^#!\[dialect\(Rust\)\]$/d' "$1" >"$2"
 }
 
 flags=(--edition 2024 -A dead_code -A improper_ctypes)
@@ -50,13 +50,16 @@ link=(-C "link-arg=$src/$bridge"
       -l stdc++ -C "link-arg=-Wl,-rpath,$qt_libs")
 
 # The crates, then the programs, which may use any of them.
-# Life's rule is plain Rattle with contracts, which rustc reads once they are taken out.
-without_contracts demos/life/rules/src/rule.rt "$out/rule.rs"
+# Life's rules are plain Rattle with contracts, which rustc reads once they are taken out.
+mkdir -p "$out/life_rules"
+for file in demos/life/rules/src/*.rt; do
+  without_contracts "$file" "$out/life_rules/$(basename "$file" .rt).rs"
+done
+as_rust qt/src/lib.rt "$out/qt.rs"
 crates=()
-for crate in qt:qt/src/lib.rt life_rules:demos/life/rules/src/lib.rt; do
+for crate in "qt:$out/qt.rs" "life_rules:$out/life_rules/lib.rs"; do
   name=${crate%%:*}
-  as_rust "${crate#*:}" "$out/$name.rs"
-  rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$out/$name.rs" -o "$out/lib$name.rlib"
+  rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "${crate#*:}" -o "$out/lib$name.rlib"
   crates+=(--extern "$name=$out/lib$name.rlib")
 done
 for program in apps/hello qt/tests/counter; do
@@ -64,7 +67,7 @@ for program in apps/hello qt/tests/counter; do
   as_rust "$program/src/main.rt" "$out/$name.rs"
   rustc "${flags[@]}" "${crates[@]}" "$out/$name.rs" -o "$out/$name" "${link[@]}"
 done
-rustc "${flags[@]}" --test --crate-name life_rules "$out/life_rules.rs" -o "$out/life_rules_tests"
+rustc "${flags[@]}" --test --crate-name life_rules "$out/life_rules/lib.rs" -o "$out/life_rules_tests"
 echo "rustc built qt, life_rules, hello and counter"
 
 failed=0

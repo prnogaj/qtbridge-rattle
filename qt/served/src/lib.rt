@@ -243,6 +243,7 @@ impl Event {
     }
 
     /// The argument at `index`, if it is a string.
+    #[total]
     pub fn string(&self, index: u32) -> Option<String> {
         if index < 4 && self.takes[index as usize] == TEXT {
             let mut bytes = vec![0; ffi::rb_event_string_len(self, index)];

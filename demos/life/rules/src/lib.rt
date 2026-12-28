@@ -3,37 +3,115 @@
 //! The rules follow `tests/first_programs/game_of_life` in Rattle's repository, with a board of
 //! any size, edges that wrap or not, and each cell's age and trail for a view to color.
 //!
-//! The rule, in rule.rt, is proved: each cell of the next generation is what B3/S23 gives it,
-//! as specs/Lib.antt states. The rest is Rust dialect, proved safe but nothing more.
+//! It is plain Rattle, and all of it is proved to end without a panic. `World::step` gives each cell
+//! what B3/S23 says, by the rule in rule.rt, as specs/Lib.antt states.
+//!
+//! scripts/check_with_rustc.sh compiles this crate with rustc after deleting each line that is a
+//! clause, a `ghost` import or field, or a mark such as `#[total]`, so keep each on a line of its own.
 
-#![dialect(Rust)]
+#![total]
 
 mod rule;
+
+#[cfg(test)]
+mod tests;
+
+ghost { from native.List use length };
 
 /// How many generations a dead cell's trail lasts.
 const TRAIL: u8 = 12;
 
-/// Patterns by name, as rows of `.` and `O` separated by `/`.
-static PATTERNS: [(&str, &str); 6] = [
-    ("glider", ".O./..O/OOO"),
-    ("spaceship", ".O..O/O..../O...O/OOOO."),
-    ("rpentomino", ".OO/OO./.O."),
-    ("acorn", ".O...../...O.../OO..OOO"),
-    ("pulsar", "..OOO...OOO../............./O....O.O....O/O....O.O....O/O....O.O....O/..OOO...OOO../............./..OOO...OOO../O....O.O....O/O....O.O....O/O....O.O....O/............./..OOO...OOO.."),
-    ("gun", "........................O.........../......................O.O.........../............OO......OO............OO/...........O...O....OO............OO/OO........O.....O...OO............../OO........O...O.OO....O.O.........../..........O.....O.......O.........../...........O...O..................../............OO......................"),
+// Patterns, as rows of `.` and `O`.
+
+const GLIDER: &[&[u8]] = &[
+    b".O.",
+    b"..O",
+    b"OOO",
 ];
+
+const SPACESHIP: &[&[u8]] = &[
+    b".O..O",
+    b"O....",
+    b"O...O",
+    b"OOOO.",
+];
+
+const RPENTOMINO: &[&[u8]] = &[
+    b".OO",
+    b"OO.",
+    b".O.",
+];
+
+const ACORN: &[&[u8]] = &[
+    b".O.....",
+    b"...O...",
+    b"OO..OOO",
+];
+
+const PULSAR: &[&[u8]] = &[
+    b"..OOO...OOO..",
+    b".............",
+    b"O....O.O....O",
+    b"O....O.O....O",
+    b"O....O.O....O",
+    b"..OOO...OOO..",
+    b".............",
+    b"..OOO...OOO..",
+    b"O....O.O....O",
+    b"O....O.O....O",
+    b"O....O.O....O",
+    b".............",
+    b"..OOO...OOO..",
+];
+
+const GUN: &[&[u8]] = &[
+    b"........................O...........",
+    b"......................O.O...........",
+    b"............OO......OO............OO",
+    b"...........O...O....OO............OO",
+    b"OO........O.....O...OO..............",
+    b"OO........O...O.OO....O.O...........",
+    b"..........O.....O.......O...........",
+    b"...........O...O....................",
+    b"............OO......................",
+];
+
+fn pattern(name: &str) -> Option<&'static [&'static [u8]]> {
+    match name {
+        "glider" => Some(GLIDER),
+        "spaceship" => Some(SPACESHIP),
+        "rpentomino" => Some(RPENTOMINO),
+        "acorn" => Some(ACORN),
+        "pulsar" => Some(PULSAR),
+        "gun" => Some(GUN),
+        _ => None,
+    }
+}
+
+/// Whether a pattern has a live cell there. Past its edges it has none.
+fn drawn(lines: &[&[u8]], row: usize, column: usize) -> bool {
+    match lines.get(row) {
+        Some(line) => match line.get(column) {
+            Some(mark) => *mark == b'O',
+            None => false,
+        },
+        None => false,
+    }
+}
 
 /// What a step shows of the world's course.
 #[derive(Debug, PartialEq)]
+#[derive(Drop)]
 pub enum Event {
     Nothing,
     /// The last cells died, in this generation.
-    Extinct(i64),
+    Extinct(u32),
     /// From this generation, the world repeats with this period: 1 for a still life.
-    Settled(i64, i64),
+    Settled(u32, u32),
 }
 
 /// A board of cells and the rules that step it. It knows nothing of Qt.
+#[derive(Drop)]
 pub struct World {
     columns: usize,
     rows: usize,
@@ -45,37 +123,84 @@ pub struct World {
     history: u8,
     age: Vec<u16>,
     trail: Vec<u8>,
-    generation: i64,
-    population: i64,
-    births: i64,
-    deaths: i64,
+    generation: u32,
+    population: u32,
+    births: u32,
+    deaths: u32,
     /// 0 while the world changes, else the period it has settled into.
-    settled: i64,
+    settled: u32,
     random: u64,
+    ghost board: { (0 < columns) × (length alive ≡ columns * rows) × (length alive ≤ 160000) },
+    ghost colors: { (length age ≡ length alive) × (length trail ≡ length alive) },
+}
+
+/// How many cells are alive.
+fn count(cells: &[bool]) -> u32
+    requires { length cells.now ≤ 160000 }
+{
+    let mut count = 0;
+    let mut i = 0;
+    while i < cells.len() {
+        if cells[i] {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Dead cells, as many as `n`.
+fn dead(n: usize) -> Vec<bool>
+    ensures { length result ≡ n }
+{
+    let mut cells = Vec::new();
+    while cells.len() < n {
+        cells.push(false);
+    }
+    cells
 }
 
 impl World {
-    pub fn new(columns: usize, rows: usize) -> World {
-        let n = columns * rows;
+    /// An empty board, with edges that wrap.
+    pub fn new(columns: usize, rows: usize) -> World
+        requires { (0 < columns) × (columns ≤ 400) × (rows ≤ 400) }
+    {
+        World::start(columns, rows, true, 0x9E3779B97F4A7C15, dead(columns * rows))
+    }
+
+    /// The world whose first generation is `alive`.
+    fn start(columns: usize, rows: usize, wrap: bool, random: u64, alive: Vec<bool>) -> World
+        requires { (0 < columns) × (length alive ≡ columns * rows) × (length alive ≤ 160000) }
+    {
+        let mut age = Vec::new();
+        let mut trail = Vec::new();
+        let mut i = 0;
+        while i < alive.len() {
+            age.push(if alive[i] { 1 } else { 0 });
+            trail.push(0);
+            i += 1;
+        }
         World {
             columns,
             rows,
-            wrap: true,
-            alive: vec![false; n],
-            previous: vec![false; n],
+            wrap,
+            previous: Vec::new(),
             history: 0,
-            age: vec![0; n],
-            trail: vec![0; n],
+            age,
+            trail,
             generation: 0,
-            population: 0,
+            population: count(&alive),
             births: 0,
             deaths: 0,
             settled: 0,
-            random: 0x9E3779B97F4A7C15,
+            random,
+            alive,
         }
     }
 
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.alive }
+    {
         self.alive.len()
     }
 
@@ -91,34 +216,41 @@ impl World {
         self.wrap
     }
 
-    pub fn generation(&self) -> i64 {
+    /// How many steps there were since the board was last made. It stops at the largest `u32`.
+    pub fn generation(&self) -> u32 {
         self.generation
     }
 
-    pub fn population(&self) -> i64 {
+    pub fn population(&self) -> u32 {
         self.population
     }
 
-    pub fn births(&self) -> i64 {
+    pub fn births(&self) -> u32 {
         self.births
     }
 
-    pub fn deaths(&self) -> i64 {
+    pub fn deaths(&self) -> u32 {
         self.deaths
     }
 
     /// Whether the cell at `index`, counted by rows from the top left, is alive.
-    pub fn alive(&self, index: usize) -> bool {
+    pub fn alive(&self, index: usize) -> bool
+        requires { index < length self.now.alive }
+    {
         self.alive[index]
     }
 
     /// For how many generations the cell has been alive, or 0.
-    pub fn age(&self, index: usize) -> u16 {
+    pub fn age(&self, index: usize) -> u16
+        requires { index < length self.now.alive }
+    {
         self.age[index]
     }
 
     /// For how many generations the cell has been dead since it was last alive, up to a limit, or 0.
-    pub fn trail(&self, index: usize) -> u8 {
+    pub fn trail(&self, index: usize) -> u8
+        requires { index < length self.now.alive }
+    {
         self.trail[index]
     }
 
@@ -132,16 +264,17 @@ impl World {
         true
     }
 
-    fn count_population(&self) -> i64 {
-        self.alive.iter().filter(|&&alive| alive).count() as i64
-    }
-
-    pub fn step(&mut self) -> Event {
-        // The rule itself is proved: rule.rt.
+    /// Goes on to the next generation.
+    pub fn step(&mut self) -> Event
+        ensures { specs.IsNext self.old.alive self.old.columns self.old.rows self.old.wrap self.new.alive }
+    {
         let next = rule::next_generation(&self.alive, self.columns, self.rows, self.wrap);
+        let mut age = Vec::new();
+        let mut trail = Vec::new();
         let mut births = 0;
         let mut deaths = 0;
-        for i in 0..next.len() {
+        let mut i = 0;
+        while i < next.len() {
             let was = self.alive[i];
             let is = next[i];
             if is && !was {
@@ -150,24 +283,27 @@ impl World {
             if was && !is {
                 deaths += 1;
             }
-            self.age[i] = if !is {
+            let old = self.age[i];
+            age.push(if !is {
                 0
             } else if !was {
                 1
-            } else if self.age[i] < u16::MAX {
-                self.age[i] + 1
+            } else if old < u16::MAX {
+                old + 1
             } else {
-                u16::MAX
-            };
-            self.trail[i] = if is {
+                old
+            });
+            let old = self.trail[i];
+            trail.push(if is {
                 0
             } else if was {
                 1
-            } else if self.trail[i] > 0 && self.trail[i] < TRAIL {
-                self.trail[i] + 1
+            } else if old > 0 && old < TRAIL {
+                old + 1
             } else {
                 0
-            };
+            });
+            i += 1;
         }
 
         let period = if next == self.alive {
@@ -177,74 +313,66 @@ impl World {
         } else {
             0
         };
-        self.previous = std::mem::replace(&mut self.alive, next);
-        if self.history < 2 {
-            self.history += 1;
-        }
-
-        let before = self.population;
-        self.generation += 1;
-        self.births = births;
-        self.deaths = deaths;
-        self.population = self.count_population();
-
-        let event = if self.population == 0 && before > 0 {
-            Event::Extinct(self.generation)
-        } else if period > 0 && self.population > 0 && self.settled != period {
-            Event::Settled(self.generation, period)
+        let generation = if self.generation < u32::MAX { self.generation + 1 } else { u32::MAX };
+        let population = count(&next);
+        let event = if population == 0 && self.population > 0 {
+            Event::Extinct(generation)
+        } else if period > 0 && population > 0 && self.settled != period {
+            Event::Settled(generation, period)
         } else {
             Event::Nothing
         };
-        self.settled = period;
+        *self = World {
+            columns: self.columns,
+            rows: self.rows,
+            wrap: self.wrap,
+            previous: self.alive.to_vec(),
+            history: if self.history < 2 { self.history + 1 } else { 2 },
+            age,
+            trail,
+            generation,
+            population,
+            births,
+            deaths,
+            settled: period,
+            random: self.random,
+            alive: next,
+        };
         event
     }
 
-    /// After an edit by hand, the history no longer applies.
-    fn edited(&mut self) {
-        self.population = self.count_population();
-        self.history = 0;
-        self.settled = 0;
-    }
-
-    fn restart(&mut self) {
-        self.generation = 0;
-        self.births = 0;
-        self.deaths = 0;
-        for i in 0..self.len() {
-            self.age[i] = if self.alive[i] { 1 } else { 0 };
-            self.trail[i] = 0;
-        }
+    /// Makes `alive` the first generation of the same board.
+    fn restart(&mut self, alive: Vec<bool>)
+        requires { length alive ≡ length self.old.alive }
+    {
+        *self = World::start(self.columns, self.rows, self.wrap, self.random, alive);
     }
 
     pub fn clear(&mut self) {
-        for i in 0..self.len() {
-            self.alive[i] = false;
-        }
-        self.restart();
-        self.edited();
+        self.restart(dead(self.alive.len()));
     }
 
-    /// xorshift64*, as a fraction in [0, 1).
-    fn next_fraction(&mut self) -> f64 {
-        let mut x = self.random;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.random = x;
-        (x.wrapping_mul(0x2545F4914F6CDD1D) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
+    /// Makes each cell alive with the chance `density`. NaN gives none.
     pub fn randomize(&mut self, density: f64) {
-        for i in 0..self.len() {
-            self.alive[i] = self.next_fraction() < density;
+        // Scaled to compare with 32 random bits. Unlike `*`, `mul_add` may take a NaN.
+        let limit = density.mul_add(4294967296.0, 0.0);
+        let mut alive = Vec::new();
+        while alive.len() < self.alive.len() {
+            // xorshift64*
+            let mut x = self.random;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.random = x;
+            let bits = (x.wrapping_mul(0x2545F4914F6CDD1D) >> 32) as u32;
+            alive.push((bits as f64) < limit);
         }
-        self.restart();
-        self.edited();
+        self.restart(alive);
     }
 
     /// Sets a cell, or flips it when `alive` is None. Returns whether it changed.
-    pub fn paint(&mut self, index: i64, alive: Option<bool>) -> bool {
-        if index < 0 || index as usize >= self.len() {
+    pub fn paint(&mut self, index: i32, alive: Option<bool>) -> bool {
+        if index < 0 || index as usize >= self.alive.len() {
             return false;
         }
         let i = index as usize;
@@ -258,138 +386,43 @@ impl World {
         self.alive[i] = alive;
         self.age[i] = if alive { 1 } else { 0 };
         self.trail[i] = if alive { 0 } else { 1 };
-        self.edited();
+        // After an edit by hand, the history no longer applies.
+        self.population = count(&self.alive);
+        self.history = 0;
+        self.settled = 0;
         true
     }
 
     /// Puts a known pattern alone in the middle. Returns whether there was one of that name that fits.
     pub fn place(&mut self, name: &str) -> bool {
-        for &(known, drawing) in PATTERNS.iter() {
-            if known != name {
-                continue;
-            }
-            let lines: Vec<&str> = drawing.split('/').collect();
-            let height = lines.len();
-            let width = lines[0].len();
-            if height > self.rows || width > self.columns {
-                return false;
-            }
-            let top = (self.rows - height) / 2;
-            let left = (self.columns - width) / 2;
-            for i in 0..self.len() {
-                self.alive[i] = false;
-            }
-            for (r, line) in lines.iter().enumerate() {
-                for (c, mark) in line.bytes().enumerate() {
-                    if mark == b'O' {
-                        self.alive[(top + r) * self.columns + left + c] = true;
-                    }
-                }
-            }
-            self.restart();
-            self.edited();
-            return true;
+        let Some(lines) = pattern(name) else { return false };
+        let height = lines.len();
+        let width = match lines.get(0) {
+            Some(line) => line.len(),
+            None => 0,
+        };
+        if height > self.rows || width > self.columns {
+            return false;
         }
-        false
+        let top = (self.rows - height) / 2;
+        let left = (self.columns - width) / 2;
+        let mut alive = Vec::new();
+        while alive.len() < self.alive.len() {
+            let i = alive.len();
+            let (row, column) = (i / self.columns, i % self.columns);
+            alive.push(row >= top && column >= left && drawn(lines, row - top, column - left));
+        }
+        self.restart(alive);
+        true
     }
 
     /// Makes an empty board of a new size, from 8 to 400 cells a side. Returns whether it did.
-    pub fn resize(&mut self, columns: i64, rows: i64) -> bool {
+    pub fn resize(&mut self, columns: i32, rows: i32) -> bool {
         if columns < 8 || rows < 8 || columns > 400 || rows > 400 {
             return false;
         }
-        let n = (columns * rows) as usize;
-        self.columns = columns as usize;
-        self.rows = rows as usize;
-        self.alive = vec![false; n];
-        self.previous = vec![false; n];
-        self.age = vec![0; n];
-        self.trail = vec![0; n];
-        self.restart();
-        self.edited();
+        let (columns, rows) = (columns as usize, rows as usize);
+        *self = World::start(columns, rows, self.wrap, self.random, dead(columns * rows));
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn with(cells: &[usize], columns: usize, rows: usize) -> World {
-        let mut world = World::new(columns, rows);
-        for &i in cells {
-            world.alive[i] = true;
-        }
-        world.edited();
-        world
-    }
-
-    #[test]
-    fn a_lone_cell_dies() {
-        let mut world = with(&[9], 8, 8);
-        assert_eq!(world.step(), Event::Extinct(1));
-        assert_eq!((world.population, world.deaths, world.births), (0, 1, 0));
-    }
-
-    #[test]
-    fn a_block_is_a_still_life() {
-        let mut world = with(&[9, 10, 17, 18], 8, 8);
-        assert_eq!(world.step(), Event::Settled(1, 1));
-        assert_eq!(world.step(), Event::Nothing);
-        assert_eq!(world.population, 4);
-    }
-
-    #[test]
-    fn a_blinker_has_period_two() {
-        let mut world = with(&[17, 18, 19], 8, 8);
-        assert_eq!(world.step(), Event::Nothing);
-        assert_eq!(world.step(), Event::Settled(2, 2));
-        assert_eq!(world.population, 3);
-    }
-
-    #[test]
-    fn a_glider_wraps_around_and_keeps_its_cells() {
-        let mut world = World::new(8, 8);
-        assert!(world.place("glider"));
-        for _ in 0..32 {
-            world.step();
-            assert_eq!(world.population, 5);
-        }
-        // A glider moves a cell diagonally every 4 steps, so on an 8x8 torus it is back after 32.
-        let mut start = World::new(8, 8);
-        start.place("glider");
-        assert!(world.alive == start.alive);
-    }
-
-    #[test]
-    fn wrap_decides_what_lies_past_an_edge() {
-        // A blinker standing on the left edge, in rows 3 to 5 of column 0. It turns to lie across
-        // row 4, whose cell left of column 0 is column 7 with wrap, and off the board without.
-        let blinker = [24, 32, 40];
-        let mut wrapped = with(&blinker, 8, 8);
-        wrapped.step();
-        assert_eq!(wrapped.population, 3);
-        assert!(wrapped.alive[32 + 7]);
-
-        let mut bounded = with(&blinker, 8, 8);
-        bounded.set_wrap(false);
-        bounded.step();
-        assert_eq!(bounded.population, 2);
-    }
-
-    #[test]
-    fn unknown_patterns_and_bad_sizes_change_nothing() {
-        let mut world = with(&[9], 8, 8);
-        assert!(!world.place("no such pattern"));
-        assert!(!world.resize(7, 8));
-        assert!(!world.resize(8, 401));
-        assert_eq!((world.columns, world.rows, world.population), (8, 8, 1));
-    }
-
-    #[test]
-    fn randomize_fills_about_the_density() {
-        let mut world = World::new(40, 40);
-        world.randomize(0.25);
-        assert!(world.population > 300 && world.population < 500);
     }
 }

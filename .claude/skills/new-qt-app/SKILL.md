@@ -75,7 +75,7 @@ Use the `/qobject-class` skill for the class itself.
 
 ## 2. Logic tests
 
-Keep the logic in a crate of its own with no Qt in it, and test it with `#[cfg(test)] mod tests` and `#[test]` functions, as Life does: [demos/life/rules](../../../demos/life/rules/BUILD.bazel) is a `rattle_library` with a `rattle_test`, and the program adds it to `deps`. The `qobject!` type stays a thin layer that calls it and notifies. Add the crate to the `crates` list in `scripts/check_with_rustc.sh` too, and its tests as `life_rules` has them. To prove its logic, follow `demos/life/rules/src/rule.rt`: a plain Rattle module with contracts, one clause a line, which the rustc check strips.
+Keep the logic in a crate of its own with no Qt in it, and test it with `#[cfg(test)] mod tests` and `#[test]` functions, as Life does: [demos/life/rules](../../../demos/life/rules/BUILD.bazel) is a `rattle_library` with a `rattle_test`, and the program adds it to `deps`. The `qobject!` type stays a thin layer that calls it and notifies. Add the crate to the `crates` list in `scripts/check_with_rustc.sh` too, and its tests as `life_rules` has them. To prove its logic, follow `demos/life/rules`: plain Rattle with contracts, one clause a line, which the rustc check strips.
 
 ## 3. Check it
 

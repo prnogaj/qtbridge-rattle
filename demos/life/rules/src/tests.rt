@@ -1,0 +1,91 @@
+//! Tests of the rules on small boards. They read private fields, so they are a module of the crate.
+//! An `assert` may panic, so each is `#[partial]`.
+
+#![dialect(Rust)]
+
+use super::*;
+
+/// A board of 8 by 8 with these cells alive.
+fn with(cells: &[i32]) -> World {
+    let mut world = World::new(8, 8);
+    for &i in cells {
+        world.paint(i, Some(true));
+    }
+    world
+}
+
+#[test]
+#[partial]
+fn a_lone_cell_dies() {
+    let mut world = with(&[9]);
+    assert_eq!(world.step(), Event::Extinct(1));
+    assert_eq!((world.population, world.deaths, world.births), (0, 1, 0));
+}
+
+#[test]
+#[partial]
+fn a_block_is_a_still_life() {
+    let mut world = with(&[9, 10, 17, 18]);
+    assert_eq!(world.step(), Event::Settled(1, 1));
+    assert_eq!(world.step(), Event::Nothing);
+    assert_eq!(world.population, 4);
+}
+
+#[test]
+#[partial]
+fn a_blinker_has_period_two() {
+    let mut world = with(&[17, 18, 19]);
+    assert_eq!(world.step(), Event::Nothing);
+    assert_eq!(world.step(), Event::Settled(2, 2));
+    assert_eq!(world.population, 3);
+}
+
+#[test]
+#[partial]
+fn a_glider_wraps_around_and_keeps_its_cells() {
+    let mut world = World::new(8, 8);
+    assert!(world.place("glider"));
+    for _ in 0..32 {
+        world.step();
+        assert_eq!(world.population, 5);
+    }
+    // A glider moves a cell diagonally every 4 steps, so on an 8x8 torus it is back after 32.
+    let mut start = World::new(8, 8);
+    start.place("glider");
+    assert!(world.alive == start.alive);
+}
+
+#[test]
+#[partial]
+fn wrap_decides_what_lies_past_an_edge() {
+    // A blinker standing on the left edge, in rows 3 to 5 of column 0. It turns to lie across
+    // row 4, whose cell left of column 0 is column 7 with wrap, and off the board without.
+    let blinker = [24, 32, 40];
+    let mut wrapped = with(&blinker);
+    wrapped.step();
+    assert_eq!(wrapped.population, 3);
+    assert!(wrapped.alive[32 + 7]);
+
+    let mut bounded = with(&blinker);
+    bounded.set_wrap(false);
+    bounded.step();
+    assert_eq!(bounded.population, 2);
+}
+
+#[test]
+#[partial]
+fn unknown_patterns_and_bad_sizes_change_nothing() {
+    let mut world = with(&[9]);
+    assert!(!world.place("no such pattern"));
+    assert!(!world.resize(7, 8));
+    assert!(!world.resize(8, 401));
+    assert_eq!((world.columns, world.rows, world.population), (8, 8, 1));
+}
+
+#[test]
+#[partial]
+fn randomize_fills_about_the_density() {
+    let mut world = World::new(40, 40);
+    world.randomize(0.25);
+    assert!(world.population > 300 && world.population < 500);
+}

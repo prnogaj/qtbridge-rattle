@@ -5,7 +5,7 @@
 //! with a row per cell, by rows from the top left.
 //!
 //! The program has a verdict. Each event is answered once, with the type that it wants, before the
-//! next one. `World` may still panic, as nothing here proves that it doesn't.
+//! next one. Once `main` has set it up, it never panics, and each answer ends.
 
 use life_rules::{Event as Course, World};
 use served::{Arg, Ask, Event};
@@ -49,16 +49,10 @@ const ALIVE: u32 = 0;
 const AGE: u32 = 1;
 const TRAIL: u32 = 2;
 
-/// QML's int has 32 bits, so a larger number is given as the largest.
+/// QML's int has 32 bits and a sign, so a larger number is given as the largest.
 #[total]
-fn int(n: i64) -> i32 {
-    if n > i32::MAX as i64 {
-        i32::MAX
-    } else if n < 0 {
-        0
-    } else {
-        n as i32
-    }
+fn int(n: u32) -> i32 {
+    if n > i32::MAX as u32 { i32::MAX } else { n as i32 }
 }
 
 /// The same for a size.
@@ -68,7 +62,7 @@ fn size(n: usize) -> i32 {
 }
 
 /// An int property's value.
-#[unconfined]
+#[total]
 fn number(world: &World, property: u32) -> Option<i32> {
     match property {
         COLUMNS => Some(size(world.columns())),
@@ -82,7 +76,7 @@ fn number(world: &World, property: u32) -> Option<i32> {
 }
 
 /// Tells QML that the numbers and the cells changed.
-#[unconfined]
+#[total]
 fn redraw(world: &World, event: &Event) {
     for property in [COLUMNS, ROWS, GENERATION, POPULATION, BIRTHS, DEATHS] {
         event.notify(property);
@@ -94,7 +88,7 @@ fn redraw(world: &World, event: &Event) {
 }
 
 /// Runs a method of `Life`.
-#[unconfined]
+#[total]
 fn call(world: &mut World, event: &Event, method: u32) {
     match method {
         STEP => {
@@ -122,14 +116,14 @@ fn call(world: &mut World, event: &Event, method: u32) {
         }
         TOGGLE => {
             if let Some(index) = event.int(0) {
-                if world.paint(index as i64, None) {
+                if world.paint(index, None) {
                     redraw(world, event);
                 }
             }
         }
         PAINT => {
             if let (Some(index), Some(alive)) = (event.int(0), event.bool(1)) {
-                if world.paint(index as i64, Some(alive)) {
+                if world.paint(index, Some(alive)) {
                     redraw(world, event);
                 }
             }
@@ -143,7 +137,7 @@ fn call(world: &mut World, event: &Event, method: u32) {
         }
         RESIZE => {
             if let (Some(columns), Some(rows)) = (event.int(0), event.int(1)) {
-                if world.resize(columns as i64, rows as i64) {
+                if world.resize(columns, rows) {
                     // The rows changed in number, so the model starts over.
                     event.reset(CELLS);
                     redraw(world, event);
@@ -155,7 +149,7 @@ fn call(world: &mut World, event: &Event, method: u32) {
 }
 
 /// Answers one event. What no case here answers, `finish` does with a warning.
-#[unconfined]
+#[total]
 fn answer(world: &mut World, event: &mut Event)
     ensures { event.new.wants ≡ 0 }
 {
@@ -190,15 +184,22 @@ fn answer(world: &mut World, event: &mut Event)
     event.finish();
 }
 
-#[unconfined]
+/// Answers events until the application ends.
+#[never_panics]
+fn serve(world: &mut World, event: &mut Event)
+    requires { event.old.wants ≡ 0 }
+{
+    while served::next(event) {
+        answer(world, event);
+    }
+}
+
 fn main() -> u8 {
     served::init();
     served::object(b"Life", MEMBERS);
     let mut event = served::start(b"qrc:/qt/qml/life/Main.qml");
     let mut world = World::new(64, 40);
     world.place("gun");
-    while served::next(&mut event) {
-        answer(&mut world, &mut event);
-    }
+    serve(&mut world, &mut event);
     served::status()
 }

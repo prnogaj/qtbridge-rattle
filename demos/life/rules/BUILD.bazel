@@ -1,7 +1,7 @@
 """life_rules: Life's rules, with no Qt in them. //demos/life shows them.
 
-The rule itself, src/rule.rt, is proved against specs/Lib.antt, in AnTT. bazel test
-//demos/life/rules checks those proofs and runs the unit tests (#[test] in src/lib.rt).
+All of it is proved never to panic, and World::step to follow Conway's rule as specs/Lib.antt states
+it. bazel test //demos/life/rules checks the proofs and runs the unit tests (src/tests.rt).
 """
 
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")

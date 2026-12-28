@@ -1,7 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.life_rules.crate.given use rule-next_generation-given
+from Rattle.life_rules.crate.given use
+    count-given, dead-given, impl-World-place-given, impl-World-randomize-given, impl-World-start-given,
+    impl-World-step-given, rule-next_generation-given
 from Rattle.life_rules.specs use next_cell
 from RattleGenerated.Prelude use Some, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.List use get_elem?, length
@@ -14,4 +16,47 @@ rule-next_generation = record {
       × (length now.next ≡ now.i)
       × ((j : ℕ) → j < now.i → get_elem? now.next j ≡ Some (next_cell now.cells.now now.columns now.rows now.wrap j));
   loop-i-measure = λ now. length now.cells - now.i;
+}
+
+-- The other loops fill lists as long as the board, and count no more than they have seen.
+
+abbrev pub count {𝓁} : count-given {𝓁, _}
+count = record {
+  loop-i = λ now. now.count ≤ now.i;
+  loop-i-measure = λ now. length now.cells - now.i;
+}
+
+abbrev pub dead {𝓁} : dead-given {𝓁, _}
+dead = record {
+  loop-cells = λ now. length now.cells ≤ now.n;
+  loop-cells-measure = λ now. now.n - length now.cells;
+}
+
+abbrev pub impl-World-start {𝓁} : impl-World-start-given {𝓁, _}
+impl-World-start = record {
+  loop-i = λ now. (now.i ≤ length now.alive) × (length now.age ≡ now.i) × (length now.trail ≡ now.i);
+  loop-i-measure = λ now. length now.alive - now.i;
+}
+
+abbrev pub impl-World-step {𝓁} : impl-World-step-given {𝓁, _}
+impl-World-step = record {
+  loop-i = λ now.
+    (now.i ≤ length now.next)
+      × (length now.age ≡ now.i)
+      × (length now.trail ≡ now.i)
+      × (now.births ≤ now.i)
+      × (now.deaths ≤ now.i);
+  loop-i-measure = λ now. length now.next - now.i;
+}
+
+abbrev pub impl-World-randomize {𝓁} : impl-World-randomize-given {𝓁, _}
+impl-World-randomize = record {
+  loop-alive = λ now. length now.alive ≤ length now.self.old.alive;
+  loop-alive-measure = λ now. length now.self.alive - length now.alive;
+}
+
+abbrev pub impl-World-place {𝓁} : impl-World-place-given {𝓁, _}
+impl-World-place = record {
+  loop-alive = λ now. length now.alive ≤ length now.self.old.alive;
+  loop-alive-measure = λ now. length now.self.alive - length now.alive;
 }

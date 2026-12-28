@@ -1,5 +1,5 @@
 //! Conway's rule, B3/S23, with its contracts: specs/Lib.antt says what each function returns, and
-//! proofs/ proves it. It is plain Rattle, unlike the rest of the crate.
+//! proofs/ proves it.
 //!
 //! scripts/check_with_rustc.sh compiles this file with rustc after deleting each line that is a
 //! clause, a `ghost` import or a mark such as `#[total]`, so keep each of those on a line of its own.

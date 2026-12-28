@@ -1,4 +1,4 @@
--- What src/rule.rt promises: Conway's Game of Life, B3/S23, on a board of `columns` by `rows`
+-- What src/rule.rt and `World::step` promise: Conway's Game of Life, B3/S23, on a board of `columns` by `rows`
 -- cells, listed by rows from the top left. With `wrap`, the board is a torus: the row above the
 -- first is the last, and the column left of the first is the last. Without it, cells past an edge
 -- are dead.

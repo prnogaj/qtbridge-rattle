@@ -207,7 +207,7 @@ A check that waits for something, such as a render on another thread, uses a `Co
 
 The check replaces `Main.qml`, so it never loads it. `scripts/lint_qml.sh` runs qmllint over every QML file, `Main.qml` too, and fails on any warning. It knows each program's singletons from their `qobject!` declarations, so a misspelt `Greeter.nmae` is a warning.
 
-Logic that needs no QML belongs in a crate of its own, tested with Rattle's own `#[test]` functions and `rattle_test`. Life's rules are one: [demos/life/rules](../demos/life/rules/BUILD.bazel), whose tests run with `bazel test //demos/life/rules:life_rules_test`. Such a crate can also be proved, though the program that uses it can't: Life's rule, in [rule.rt](../demos/life/rules/src/rule.rt), has contracts that [specs/Lib.antt](../demos/life/rules/specs/Lib.antt) states and [proofs/](../demos/life/rules/proofs) proves, and that test checks them too.
+Logic that needs no QML belongs in a crate of its own, tested with Rattle's own `#[test]` functions and `rattle_test`. Life's rules are one: [demos/life/rules](../demos/life/rules/BUILD.bazel), whose tests run with `bazel test //demos/life/rules:life_rules_test`. Such a crate can also be proved, as Life's is: [lib.rt](../demos/life/rules/src/lib.rt) never panics, and gives each cell what [specs/Lib.antt](../demos/life/rules/specs/Lib.antt) says. That test checks the proofs too. For a program that is proved as a whole, see [Programs with a verdict](proved-programs.md).
 
 ### Without Rattle's compiler
 
