@@ -13,9 +13,9 @@
 //     each one's y their heights, and in a Grid or Flow both follow its implicit size;
 //   - a layout's implicit size follows its children's size hints: each one's Layout.preferredWidth,
 //     or by default its implicit width, and its Layout.minimumWidth and Layout.maximumWidth;
-//   - a layout places and sizes its children from its own size and from all their hints, which
-//     its implicit size follows, so a child's x and width follow the layout's width and implicit
-//     width;
+//   - a layout places and sizes its children from its own size and, along a RowLayout's or a
+//     ColumnLayout's direction and both ways in a GridLayout, from all their hints, which its
+//     implicit size follows; across it, from the child's own hints, unless the child fills;
 //   - anchors place an item where its targets' lines are, and size it when they set both its
 //     edges (fill, or two of left, right and horizontalCenter): its x follows a sibling target's x,
 //     and its width when the line is right or horizontalCenter, and the parent's width likewise;
@@ -23,18 +23,30 @@
 //   - an item whose width isn't set, by a binding, its anchors or a layout, follows its implicit
 //     width, and so for height;
 //   - childrenRect follows each child's x, y, width and height;
+//   - a Repeater's delegate is a child of the Repeater's parent, and `parent` in it is that item;
+//     a ListView's contentHeight follows its delegate's height (contentWidth when horizontal);
+//   - a Loader with a size of its own sizes its item, and any other takes its implicit size from it;
+//   - an object of another file's component follows what the component's summary says (below);
 //   - a group property, as `font`, follows each of its parts that is bound, as `font.pixelSize`.
 //
 // qmllint reports bindings, reads and calls in its own order, so each edge is checked as it is
 // added: the edge that closes a loop finds the rest of it already there. The loop is reported at a
-// binding in it; a loop of functions alone is recursion, not a binding loop. Delegates and other
-// files' components aren't followed yet, so a loop through them goes unreported; a loop that only
-// a condition keeps from running is reported, as the source allows it:
+// binding in it; a loop of functions alone is recursion, not a binding loop. A loop that only a
+// condition keeps from running is reported, as the source allows it:
 // `// qmllint disable Plugin.Verify.binding-loop` on the reported line silences it.
+//
+// qmllint shows a plugin one file at a time. So with $VERIFY_SUMMARIES set to a folder, the plugin
+// writes there what each property of a file's root follows among the root's others, and reads it
+// where another file uses the component. verify/summarize.sh runs qmllint until they settle.
 
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QObject>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QStringList>
 #include <QtCore/QtPlugin>
@@ -78,7 +90,11 @@ enum class Why {
     LayoutSizes,
     LayoutPlaces,
     ChildrenRect,
-    Anchors // the edge names its anchor
+    Content,
+    LoaderItem,
+    LoaderSizes,
+    Component, // the edge names the component
+    Anchors    // the edge names its anchor
 };
 
 const char *reason(Why why)
@@ -105,6 +121,13 @@ const char *reason(Why why)
         return "a layout places its children by its size and their hints";
     case Why::ChildrenRect:
         return "childrenRect follows its children's geometry";
+    case Why::Content:
+        return "a view's content size follows its delegates";
+    case Why::LoaderItem:
+        return "a Loader's implicit size follows its item";
+    case Why::LoaderSizes:
+        return "a Loader with a size of its own sizes its item";
+    case Why::Component:
     case Why::Anchors:
         return nullptr;
     }
@@ -194,13 +217,24 @@ public:
         m_positioners = {m_row, m_column, resolveType("QtQuick", "Grid"), m_flow};
         for (const char *name : {"RowLayout", "ColumnLayout", "GridLayout", "StackLayout"})
             m_layouts.append(resolveType("QtQuick.Layouts", name));
+        m_repeater = resolveType("QtQuick", "Repeater");
+        m_listView = resolveType("QtQuick", "ListView");
+        m_loader = resolveType("QtQuick", "Loader");
+        m_component = resolveType("QtQml", "Component");
+        m_summaries = qEnvironmentVariable("VERIFY_SUMMARIES");
     }
 
-    void onRead(const QQmlSA::Element &element, const QString &property,
+    ~Loops() override { writeSummary(); }
+
+    void onRead(const QQmlSA::Element &owner, const QString &property,
                 const QQmlSA::Element &readScope, QQmlSA::SourceLocation location) override
     {
+        const QQmlSA::Element element = reached(owner, location);
         if (!isInstance(element))
             return;
+        const QQmlSA::Element next = navigation({location.offset(), Node{element, property}});
+        if (!next.isNull())
+            m_reached = {location.offset() + location.length() + 1, next};
         learn(element);
         if (isInstance(readScope))
             learn(readScope);
@@ -208,9 +242,10 @@ public:
     }
 
     // A call of a function of the file is a read of it, as the function follows what it reads.
-    void onCall(const QQmlSA::Element &element, const QString &method,
+    void onCall(const QQmlSA::Element &owner, const QString &method,
                 const QQmlSA::Element &readScope, QQmlSA::SourceLocation location) override
     {
+        const QQmlSA::Element element = reached(owner, location);
         if (!isInstance(element))
             return;
         learn(element);
@@ -232,8 +267,16 @@ public:
             // What goes into an item's default property is its child. A delegate, a Component
             // or another object property isn't.
             const QQmlSA::Element child = binding.objectType();
-            if (property == element.defaultPropertyName() && isInstance(child))
+            if (!isInstance(child))
+                return;
+            if (makesContent(property)) {
+                if (is(child, m_component))
+                    m_users[child].append(element);
+                else
+                    learnContent(element, child);
+            } else if (property == element.defaultPropertyName()) {
                 learnChild(element, child);
+            }
             return;
         }
         if (binding.bindingType() != QQmlSA::BindingType::Script
@@ -245,6 +288,17 @@ public:
                         Node{element, property}, location};
         const QList<Read> reads = takePending(span);
 
+        // `delegate: row`, where `row` is the id of a Component.
+        if (makesContent(property)) {
+            for (const Read &read : reads) {
+                const QQmlSA::Element component = navigation(read);
+                if (!is(component, m_component))
+                    continue;
+                m_users[component].append(element);
+                if (m_contents.contains(component))
+                    learnContent(element, m_contents.value(component));
+            }
+        }
         const QString anchors = QStringLiteral("anchors.");
         if (property.startsWith(anchors) && anchorLineNames().contains(property.mid(anchors.size()))) {
             anchor(element, property.mid(anchors.size()), reads, location);
@@ -264,6 +318,49 @@ private:
                && element.scopeType() == QQmlSA::ScopeType::QMLScope;
     }
 
+    static bool is(const QQmlSA::Element &element, const QQmlSA::Element &type)
+    {
+        return !type.isNull() && !element.isNull() && element.inherits(type);
+    }
+
+    static bool makesContent(const QString &property)
+    {
+        return property == QLatin1String("delegate") || property == QLatin1String("sourceComponent");
+    }
+
+    // The object that a member read or a call at `location` is on. qmllint gives the type that it
+    // knows, which for `parent` in a delegate or a function of another file's component isn't
+    // the object; the `parent` or id right before the dot is.
+    QQmlSA::Element reached(const QQmlSA::Element &owner, const QQmlSA::SourceLocation &location) const
+    {
+        return m_reached.first == location.offset() ? m_reached.second : owner;
+    }
+
+    // The item that `parent` is in the object: for a Repeater's delegate the Repeater's own parent,
+    // for a Loader's item the Loader, and for a view's delegate none of the file's.
+    QQmlSA::Element visualParent(const QQmlSA::Element &element) const
+    {
+        QQmlSA::Element parent = element.parentScope();
+        if (is(parent, m_component)) {
+            const QList<QQmlSA::Element> users = m_users.value(parent);
+            parent = users.isEmpty() ? parent.parentScope() : users.first();
+            if (!is(parent, m_repeater) && !is(parent, m_loader))
+                return QQmlSA::Element();
+        }
+        if (is(parent, m_repeater))
+            return visualParent(parent);
+        return is(parent, m_listView) ? QQmlSA::Element() : parent;
+    }
+
+    // Whether something other than the item's implicit size sets its size along the axis.
+    bool sized(const QQmlSA::Element &element, const Axis &axis) const
+    {
+        const QQmlSA::Element parent = visualParent(element);
+        return element == m_root || (!parent.isNull() && inheritsAny(parent, m_layouts))
+               || sizedByAnchors(anchorLines(element), axis) || element.hasPropertyBindings(axis.size)
+               || (is(parent, m_loader) && sized(parent, axis));
+    }
+
     bool inheritsAny(const QQmlSA::Element &element, const QList<QQmlSA::Element> &types) const
     {
         return std::any_of(types.begin(), types.end(), [&](const QQmlSA::Element &type) {
@@ -275,10 +372,10 @@ private:
     static bool bindsAttached(const QQmlSA::Element &element, const QString &attached,
                               const QString &property)
     {
-        const QQmlSA::Binding::Bindings bindings = element.ownPropertyBindings(attached);
-        for (auto it = bindings.begin(); it != bindings.end(); ++it) {
-            if (it.value().bindingType() == QQmlSA::BindingType::AttachedProperty
-                && it.value().attachedType().hasOwnPropertyBindings(property))
+        const QList<QQmlSA::Binding> bindings = element.propertyBindings(attached);
+        for (const QQmlSA::Binding &binding : bindings) {
+            if (binding.bindingType() == QQmlSA::BindingType::AttachedProperty
+                && binding.attachedType().hasOwnPropertyBindings(property))
                 return true;
         }
         return false;
@@ -288,11 +385,11 @@ private:
     static QSet<QString> anchorLines(const QQmlSA::Element &element)
     {
         QSet<QString> lines;
-        const QQmlSA::Binding::Bindings bindings = element.ownPropertyBindings(QStringLiteral("anchors"));
-        for (auto it = bindings.begin(); it != bindings.end(); ++it) {
-            if (it.value().bindingType() != QQmlSA::BindingType::GroupProperty)
+        const QList<QQmlSA::Binding> bindings = element.propertyBindings(QStringLiteral("anchors"));
+        for (const QQmlSA::Binding &binding : bindings) {
+            if (binding.bindingType() != QQmlSA::BindingType::GroupProperty)
                 continue;
-            const QQmlSA::Element group = it.value().groupType();
+            const QQmlSA::Element group = binding.groupType();
             for (const QString &line : anchorLineNames()) {
                 if (group.hasOwnPropertyBindings(line))
                     lines.insert(line);
@@ -308,7 +405,7 @@ private:
     {
         const QString note = QStringLiteral("anchors.") + line;
         const QSet<QString> lines = anchorLines(element);
-        const QQmlSA::Element parent = element.parentScope();
+        const QQmlSA::Element parent = visualParent(element);
         const bool fill = line == QLatin1String("fill");
         const bool whole = fill || line == QLatin1String("centerIn");
         const QString baseline = QStringLiteral("baseline");
@@ -398,7 +495,7 @@ private:
         if (m_functions.contains(read.node))
             return QQmlSA::Element();
         if (read.node.property == QLatin1String("parent"))
-            return read.node.element.parentScope();
+            return visualParent(read.node.element);
         const QQmlSA::Element byId = resolveIdToElement(read.node.property, read.node.element);
         return isInstance(byId) ? byId : QQmlSA::Element();
     }
@@ -428,17 +525,22 @@ private:
                             QQmlSA::SourceLocation()};
             addSpan(span, takePending(span));
         }
+        learnComponent(element);
+        const QQmlSA::Element scope = element.parentScope();
+        if (is(scope, m_component)) {
+            m_contents.insert(scope, element);
+            const QList<QQmlSA::Element> users = m_users.value(scope);
+            for (const QQmlSA::Element &user : users)
+                learnContent(user, element);
+        }
         if (m_item.isNull() || !element.inherits(m_item))
             return;
-        const QQmlSA::Element parent = element.parentScope();
-        const bool sizedByLayout = !parent.isNull() && inheritsAny(parent, m_layouts);
         const QSet<QString> lines = anchorLines(element);
         const QString anchors = QStringLiteral("anchors");
         const QString margins = QStringLiteral("anchor margins");
         for (const Axis &axis : axes()) {
             // The file's root is sized by whoever uses the file.
-            if (element != m_root && !sizedByLayout && !sizedByAnchors(lines, axis)
-                && !element.hasOwnPropertyBindings(axis.size))
+            if (!sized(element, axis))
                 addEdge({element, axis.size}, {element, axis.implicit}, Why::ImplicitSize);
             // What its anchors set follows their margins, which the group `anchors` follows.
             if (placedByAnchors(lines, axis))
@@ -451,7 +553,7 @@ private:
                                        QStringLiteral("contentWidth"), QStringLiteral("contentHeight"),
                                        QStringLiteral("paintedWidth"), QStringLiteral("paintedHeight"),
                                        QStringLiteral("lineCount"), QStringLiteral("truncated")};
-            const bool wraps = element.hasOwnPropertyBindings(QStringLiteral("wrapMode"));
+            const bool wraps = element.hasPropertyBindings(QStringLiteral("wrapMode"));
             for (const QString &size : sizes) {
                 addEdge({element, size}, {element, QStringLiteral("text")}, Why::TextContent);
                 addEdge({element, size}, {element, QStringLiteral("font")}, Why::TextContent);
@@ -460,6 +562,119 @@ private:
                     addEdge({element, size}, {element, QStringLiteral("width")}, Why::Wrap);
             }
         }
+    }
+
+    // What a Repeater, a view or a Loader makes of its delegate or component.
+    void learnContent(const QQmlSA::Element &owner, const QQmlSA::Element &content)
+    {
+        learn(content);
+        if (is(owner, m_repeater)) {
+            const QQmlSA::Element parent = visualParent(owner);
+            if (isInstance(parent))
+                learnChild(parent, content);
+        } else if (is(owner, m_listView)) {
+            // A view that sets its orientation may lay out either way.
+            addEdge({owner, QStringLiteral("contentHeight")}, {content, QStringLiteral("height")}, Why::Content);
+            if (owner.hasPropertyBindings(QStringLiteral("orientation")))
+                addEdge({owner, QStringLiteral("contentWidth")}, {content, QStringLiteral("width")}, Why::Content);
+        } else if (is(owner, m_loader)) {
+            for (const Axis &axis : axes()) {
+                const bool sizes = sized(owner, axis);
+                addEdge({owner, axis.implicit}, {content, sizes ? axis.implicit : axis.size}, Why::LoaderItem);
+                if (sizes)
+                    addEdge({content, axis.size}, {owner, axis.size}, Why::LoaderSizes);
+            }
+        }
+    }
+
+    // What an object of another file's component follows inside it.
+    void learnComponent(const QQmlSA::Element &element)
+    {
+        const QQmlSA::Element base = element.baseType();
+        if (m_summaries.isEmpty() || base.isNull() || !base.isComposite() || base.filePath() == m_file)
+            return;
+        QFile file(summaryPath(base.filePath()));
+        if (!file.open(QIODevice::ReadOnly))
+            return;
+        const QString note = QStringLiteral("inside ") + QFileInfo(base.filePath()).completeBaseName();
+        const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString &line : lines) {
+            const QStringList names = line.split(QLatin1Char(' '));
+            if (names.size() != 2)
+                continue;
+            const QString &from = names[0];
+            if (from.endsWith(QLatin1String("()")))
+                m_functions.insert({element, from});
+            // What this object sets, by a binding, its anchors or a layout, replaces the component's.
+            bool replaced = element.hasOwnPropertyBindings(from);
+            for (const Axis &axis : axes()) {
+                const QQmlSA::Element parent = visualParent(element);
+                replaced = replaced || (from == axis.size
+                                        && (sizedByAnchors(anchorLines(element), axis)
+                                            || (!parent.isNull() && inheritsAny(parent, m_layouts))));
+            }
+            if (!replaced)
+                addEdge({element, from}, {element, names[1]}, Why::Component, QQmlSA::SourceLocation(), note);
+        }
+    }
+
+    QString summaryPath(const QString &file) const
+    {
+        const QByteArray name = QCryptographicHash::hash(QFileInfo(file).canonicalFilePath().toUtf8(),
+                                                         QCryptographicHash::Sha1).toHex();
+        return QDir(m_summaries).filePath(QString::fromLatin1(name));
+    }
+
+    // Writes, for each property of the root, the root's other properties that it follows with none
+    // of the root's between them: where the component is used, one between may be set anew.
+    void writeSummary() const
+    {
+        if (m_summaries.isEmpty())
+            return;
+        QStringList lines;
+        for (auto it = m_follows.begin(); it != m_follows.end(); ++it) {
+            if (it.key().element != m_root)
+                continue;
+            QList<Node> next{it.key()};
+            QSet<Node> seen{it.key()};
+            while (!next.isEmpty()) {
+                const QList<Edge> edges = m_follows.value(next.takeLast());
+                for (const Edge &edge : edges) {
+                    if (seen.contains(edge.to))
+                        continue;
+                    seen.insert(edge.to);
+                    if (edge.to.element == m_root)
+                        lines.append(it.key().property + QLatin1Char(' ') + edge.to.property + QLatin1Char('\n'));
+                    else
+                        next.append(edge.to);
+                }
+            }
+        }
+        lines.sort();
+        QFile file(summaryPath(m_file));
+        if (file.open(QIODevice::WriteOnly))
+            file.write(lines.join(QString()).toUtf8());
+    }
+
+    // A property that an alias of the root names is one node with the alias. The API doesn't say
+    // what an alias names, so this reads `property alias name: id.property` in the source.
+    Node canonical(const Node &node)
+    {
+        if (!m_aliasesRead) {
+            m_aliasesRead = true;
+            QFile file(m_file);
+            const QString source = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+            static const QRegularExpression alias(
+                    QStringLiteral("^\\s*property alias (\\w+): *(\\w+)\\.([\\w.]+)"),
+                    QRegularExpression::MultilineOption);
+            for (auto it = alias.globalMatch(source); it.hasNext();) {
+                const QRegularExpressionMatch match = it.next();
+                const QQmlSA::Element target = resolveIdToElement(match.captured(2), m_root);
+                if (isInstance(target) && m_root.hasOwnProperty(match.captured(1)))
+                    m_aliases.insert({target, match.captured(3)}, {m_root, match.captured(1)});
+            }
+        }
+        return m_aliases.value(node, node);
     }
 
     void learnChild(const QQmlSA::Element &parent, const QQmlSA::Element &child)
@@ -509,16 +724,35 @@ private:
             for (const QString &hint : {axis.preferred, axis.minimum, axis.maximum})
                 addEdge({parent, axis.implicit}, {child, layout + QLatin1Char('.') + hint}, Why::LayoutHints);
             addEdge({child, axis.size}, {parent, axis.size}, Why::LayoutSizes);
-            addEdge({child, axis.size}, {parent, axis.implicit}, Why::LayoutSizes);
             addEdge({child, axis.position}, {parent, axis.size}, Why::LayoutPlaces);
-            addEdge({child, axis.position}, {parent, axis.implicit}, Why::LayoutPlaces);
+            // Across a row or a column, and in a stack, the siblings don't matter: a child that
+            // fills has the layout's size, and any other its own preferred size, within it. A
+            // layout in a layout fills unless told not to, and a stack's children always do.
+            const bool across = is(parent, m_layouts[axis.vertical ? 0 : 1]);
+            const bool stack = is(parent, m_layouts[3]);
+            if (!across && !stack) {
+                addEdge({child, axis.size}, {parent, axis.implicit}, Why::LayoutSizes);
+                addEdge({child, axis.position}, {parent, axis.implicit}, Why::LayoutPlaces);
+                continue;
+            }
+            addEdge({child, axis.position}, {child, axis.size}, Why::LayoutPlaces);
+            const QString preferred = layout + QLatin1Char('.') + axis.preferred;
+            const QString fill = axis.vertical ? QStringLiteral("fillHeight") : QStringLiteral("fillWidth");
+            if (!stack && !bindsAttached(child, layout, fill) && !inheritsAny(child, m_layouts)) {
+                const bool prefers = bindsAttached(child, layout, axis.preferred);
+                addEdge({child, axis.size}, {child, prefers ? preferred : axis.implicit}, Why::LayoutSizes);
+            }
+            for (const QString &hint : {axis.minimum, axis.maximum})
+                addEdge({child, axis.size}, {child, layout + QLatin1Char('.') + hint}, Why::LayoutSizes);
         }
     }
 
     // Adds the edge from `from`, which follows `to`, and reports the loop that it closes.
-    void addEdge(const Node &from, const Node &to, Why why,
+    void addEdge(const Node &follower, const Node &followed, Why why,
                  QQmlSA::SourceLocation location = QQmlSA::SourceLocation(), const QString &note = QString())
     {
+        const Node from = canonical(follower);
+        const Node to = canonical(followed);
         QList<Edge> &edges = m_follows[from];
         for (const Edge &edge : std::as_const(edges)) {
             if (edge.to == to)
@@ -552,6 +786,8 @@ private:
     QString name(const Node &node)
     {
         QString object = resolveElementToId(node.element, m_root);
+        if (object.isEmpty()) // an id inside a delegate
+            object = resolveElementToId(node.element, node.element);
         if (object.isEmpty()) {
             object = QStringLiteral("%1@%2").arg(node.element.baseTypeName())
                                              .arg(node.element.sourceLocation().startLine());
@@ -587,7 +823,11 @@ private:
                                  || std::any_of(cycle.begin(), cycle.end(), [&](const Edge &edge) {
                                         return !m_functions.contains(edge.to);
                                     });
-        if (!hasProperty)
+        // A loop inside another file's component is reported there.
+        const bool inside = std::all_of(cycle.begin(), cycle.end(), [](const Edge &edge) {
+            return edge.why == Why::Component;
+        });
+        if (!hasProperty || inside)
             return;
         QStringList names;
         for (const Step &step : std::as_const(steps))
@@ -622,6 +862,16 @@ private:
     QList<QQmlSA::Element> m_positioners;
     QHash<QQmlSA::Element, QList<QQmlSA::Element>> m_positioned; // a Row's or Column's children
     QList<QQmlSA::Element> m_layouts;
+    QQmlSA::Element m_repeater;
+    QQmlSA::Element m_listView;
+    QQmlSA::Element m_loader;
+    QQmlSA::Element m_component;
+    QHash<QQmlSA::Element, QList<QQmlSA::Element>> m_users; // of each Component
+    QHash<QQmlSA::Element, QQmlSA::Element> m_contents;     // of each Component
+    QString m_summaries; // the folder of the components' summaries
+    QHash<Node, Node> m_aliases;
+    bool m_aliasesRead = false;
+    std::pair<quint32, QQmlSA::Element> m_reached{0, {}}; // an object, and where its member is read
     QHash<Node, QList<Edge>> m_follows;
     QSet<QQmlSA::Element> m_learnt;
     QSet<Node> m_functions;

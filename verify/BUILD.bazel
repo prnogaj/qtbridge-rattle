@@ -54,8 +54,10 @@ sh_test(
         "$(rootpath @qt6//:qmllint)",
         "$(rootpath :qmllint_plugins)",
         "$(rootpath tests/clean.qml)",
+        "$(rootpath summarize.sh)",
     ],
     data = [
+        "summarize.sh",
         ":qmllint_plugins",
         "@qt6//:qmllint",
     ] + glob(["tests/*.qml"]),

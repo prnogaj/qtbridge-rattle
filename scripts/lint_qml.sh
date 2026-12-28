@@ -67,6 +67,12 @@ for file in "${files[@]}"; do
   esac
 done
 
+# Every file's summary first, even to lint one: a file's loops may go through its components.
+mapfile -t all < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*' ':!demos/common/qml/*')
+bash verify/summarize.sh "$tmp/summaries" "$qmllint" -P "$plugins" -I "$tmp" \
+  "$tmp"/common/*.qml "${all[@]}" "${targets[@]}"
+export VERIFY_SUMMARIES="$tmp/summaries"
+
 "$qmllint" --json "$tmp/report.json" -P "$plugins" -I "$tmp" "${targets[@]}" >/dev/null 2>&1 || true
 [ -s "$tmp/report.json" ] || { echo "qmllint wrote no report" >&2; exit 1; }
 

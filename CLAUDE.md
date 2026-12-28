@@ -9,7 +9,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 - `bazel/defs.bzl`: `rattle_qt_app`, `qml_module`, `qml_test`. `bazel/qt.bzl`: finds Qt as `@qt6`.
 - `apps/hello`, `demos/life`, `demos/tracer`: programs. `demos/life/rules`: Life's rules as a crate with no Qt, and its `rattle_test`. Each is `src/main.rt` + `qml/` + `tests/<name>_check.qml`.
 - `demos/common`: shared QML components (`import common`). `Theme` is a singleton; the buttons and sliders take Tab focus and keys.
-- `verify/`: Verify, a qmllint plugin (`plugin/verify.cpp`, on Qt's QQmlSA API) that finds binding loops. `tests/`: a QML file per case, whose `// expect:` lines are its warnings. See `docs/verification.md`.
+- `verify/`: Verify, a qmllint plugin (`plugin/verify.cpp`, on Qt's QQmlSA API) that finds binding loops. `tests/`: a QML file per case, whose `// expect:` lines are its warnings and `// qt:` lines what Qt reports itself. `summarize.sh`: what components pass on to the files that use them. See `docs/verification.md`.
 - `third_party/rattle`: a symlink to the Rattle checkout (made by `scripts/setup_bazel.sh`; ignored by Bazel and Git).
 
 ## Environment
@@ -26,7 +26,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 |---|---|---|
 | `scripts/check_with_rustc.sh` | rustc | the qt crate, hello, counter and Life compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
 | `bazel test //bridge/...` | Qt | the runtime's rules, broken on purpose from C. |
-| `bazel test //verify/...` | Qt | the Verify plugin, against the files in `verify/tests`. |
+| `bazel test //verify/...` | Qt | the Verify plugin, against the files in `verify/tests`, and the same files run in Qt. |
 | `scripts/lint_qml.sh` | Qt, Bazel | qmllint over all QML, with the Verify plugin: no warnings, so no binding loops. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!` and `gadget!` declarations. |
 | `bazel test //...` | Rattle's compiler (`third_party/rattle/build/rattle`) | everything, built by Rattle. |
 

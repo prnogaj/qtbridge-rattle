@@ -40,27 +40,44 @@ Read each arrow as "follows". An arrow without a reason is a binding or a functi
 | a positioner's child's `x` in a Row, `y` in a Column | the widths (heights) of the children before it in the source | a positioner places its children by their sizes |
 | a positioner's child's `x` and `y` in a Grid or Flow | the positioner's implicit size, and a Flow's width | a positioner places its children by their sizes |
 | a layout's implicit width (RowLayout, ColumnLayout, GridLayout, StackLayout) | each child's `Layout.preferredWidth`, or without one its `implicitWidth`, and its `Layout.minimumWidth` and `Layout.maximumWidth`; heights likewise | a layout's implicit size follows its children's size hints |
-| a layout's child's `width` | the layout's `width`, and its implicit width, which follows all the children's hints: a filling child gets the room its siblings leave, and in a layout too small for them all, each child shrinks | a layout sizes its children from its size and their hints |
-| a layout's child's `x` | the same as its width | a layout places its children by its size and their hints |
+| a layout's child's `width` and `x`, along a RowLayout and in a GridLayout; `height` and `y` along a ColumnLayout | the layout's `width`, and its implicit width, which follows all the children's hints: a filling child gets the room its siblings leave, and in a layout too small for them all, each child shrinks | a layout sizes (places) its children from (by) its size and their hints |
+| the same across the layout's direction, and in a StackLayout | the layout's `width`, and unless the child fills, its own hints | the same |
 | an item's `x`, with a horizontal anchor (`anchors.left: other.right`) | where the target's line is: a sibling's `x`, and its `width` for `right` and `horizontalCenter`; the parent's `width` for those | the anchor, as `anchors.left` |
 | an item's `width`, when anchors set both its edges (`fill`, or two of `left`, `right` and `horizontalCenter`) | where those lines are, as for `x`; with `fill`, the target's `width` | the anchor |
 | an item's `x`, anchored by `right`, `horizontalCenter` or `centerIn` alone | its own `width` | the anchor |
 | an item's `x` and `width`, when anchors set them | its margins, through the group `anchors` | anchor margins |
 | an item's `y` and `height` | likewise, with `top`, `bottom`, `verticalCenter`, and `baseline`, which follows `baselineOffset` | the anchor |
 | an item's `childrenRect` | each child's `x`, `y`, `width` and `height` | childrenRect follows its children's geometry |
+| a ListView's `contentHeight` (and `contentWidth`, when it sets its orientation) | its delegate's size | a view's content size follows its delegates |
+| a Loader's implicit size | its item's size, for an item in the same file | a Loader's implicit size follows its item |
+| the size of an item in a Loader with a size of its own | the Loader's size | a Loader with a size of its own sizes its item |
+| an object of another file's component, as `Card` | what the component's root follows inside its file, unless the object sets it anew | inside Card |
 | a group, as `font` | each part bound in the file, as `font.pixelSize` | none |
 
 The loop is reported once, starting at the node whose name sorts first, at its first binding. Nodes are named by id, or as `Type@line`. Functions that only call each other are recursion, not a binding loop, and aren't reported.
 
 A loop that only a condition keeps from running is still reported, as the source allows it. When it is meant, put `// qmllint disable Plugin.Verify.binding-loop` on the reported line, with the reason.
 
+A Repeater's delegates count as children of the Repeater's parent, which is what `parent` is in them.
+
+### Components in other files
+
+qmllint shows a plugin one file at a time. So with `VERIFY_SUMMARIES` set to a folder, Verify writes there what each property of a file's root follows among the root's others, and reads it where another file uses the component. [verify/summarize.sh](../verify/summarize.sh) runs qmllint until the summaries settle, and a last run gives the warnings. `lint_qml.sh` does both. A loop inside a component is reported in its own file only. Without `VERIFY_SUMMARIES`, other files' components aren't followed.
+
 ### Not followed yet
 
 These parts of the graph are missing, so a loop through them goes unreported:
 
 - functions that aren't an object's own, as those of JS imports or held in `var` properties;
-- delegates and their views, `Loader`s, and other files' components;
+- a Loader's `source`, inline components (`component Name: ...`), GridView and TableView contents, and objects reached through an alias of a whole object;
+- ids of an outer component, in a file without `pragma ComponentBehavior: Bound`: qmllint doesn't resolve them, and warns;
 - a Row or Column's spacing, padding and layout direction: right to left, a child's place follows the children after it.
+
+### Compared with Qt
+
+`bazel test //verify:qt_test` runs the same test files in Qt and checks which loops Qt itself reports. Qt says so only when a binding runs again while it runs, and most loops rest at a value where nothing does. So the test adds a nudge to each binding that reads something, and changes it a few times. Each file's `// qt:` lines say what Qt reports then.
+
+Verify and Qt agree on every loop made of bindings and anchors, and Qt reports nothing in `clean.qml`. They differ on loops through a Row, a Column or a layout. Those take their new sizes when they are next laid out, so no binding runs inside itself and Qt mostly stays silent. The values still feed back: `width: row.width / 2 + 64` in a Row settles at 128, not 64. One report isn't a loop in Qt: a Column refuses a child with `anchors.fill` ("Column will not function"), which is a fault of its own.
 
 ## Using it elsewhere
 
@@ -68,7 +85,9 @@ Verify needs only qmllint, not the bridge. Build it against the same Qt as the q
 
 ```bash
 bazel build //verify:qmllint_plugins
-qmllint -P "$(bazel info bazel-bin)/verify/qmllint" Main.qml
+plugins="$(bazel info bazel-bin)/verify/qmllint"
+verify/summarize.sh /tmp/summaries qmllint -P "$plugins" *.qml
+VERIFY_SUMMARIES=/tmp/summaries qmllint -P "$plugins" *.qml
 ```
 
 ## Adding a check
@@ -78,4 +97,4 @@ A check is a logging category and a pass:
 1. Add the category to [verify/plugin/verify.json](../verify/plugin/verify.json), with `"defaultSeverity": "warning"`: without it, qmllint shows the warning as info and `lint_qml.sh` lets it through.
 2. Give its warnings the id `Plugin.Verify.<category>`, the name qmllint registers for a category of a plugin that isn't Qt's. A different id matches no category, and its warnings are info too.
 3. Register a pass in `VerifyPlugin::registerPasses`. qmllint calls a pass's `onBinding` and `onRead` in its own order, not the source's. A check that needs the whole file, as `Loops` does, must give the same result in any order.
-4. Add a file to `verify/tests` for each case. Its `// expect: <message>` lines are the warnings it must get, in any order, and a file without them must get none. Add a file of near misses, as [clean.qml](../verify/tests/clean.qml) is for loops.
+4. Add a file to `verify/tests` for each case. Its `// expect: <message>` lines are the warnings it must get, in any order, and a file without them must get none. Its `// qt:` lines are what Qt reports, or `silent` and why. A file whose name starts with a capital is a component for the others to use. Add a file of near misses, as [clean.qml](../verify/tests/clean.qml) is for loops.

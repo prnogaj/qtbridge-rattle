@@ -13,6 +13,7 @@ why. A file without such lines must get no report: so Verify's near misses are n
 import concurrent.futures
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,9 @@ def check(qml, path):
         copy = os.path.join(folder, "Nudged.qml")
         with open(copy, "w", encoding="utf-8") as file:
             file.write(nudged(source))
+        for name in os.listdir(os.path.dirname(path)):
+            if re.match(r"[A-Z].*\.qml$", name):
+                shutil.copy(os.path.join(os.path.dirname(path), name), folder)
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=folder,
                    HOME=folder, QT_FORCE_STDERR_LOGGING="1")
         output = subprocess.run([qml, copy], capture_output=True, text=True, timeout=40,

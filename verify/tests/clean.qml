@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
@@ -131,6 +132,60 @@ Item {
             x: 4
             width: 20
             height: 20
+        }
+    }
+    // A component whose height follows its width, with a height of its own to read.
+    Card {
+        id: note
+        height: 40
+        width: note.height * 2
+        text: "Some words that wrap"
+    }
+    // Delegates that follow a parent with a size of its own, and a view that doesn't follow them.
+    Column {
+        width: 100
+        Repeater {
+            model: 2
+            Rectangle {
+                width: parent.width
+                height: 10
+            }
+        }
+    }
+    ListView {
+        id: list
+        height: 50
+        model: 2
+        delegate: Component {
+            Text {
+                width: list.width
+                height: list.height / 2
+                text: "in a view"
+            }
+        }
+    }
+    // A Loader with a size of its own: its item follows it, and it doesn't follow the item.
+    Loader {
+        width: 50
+        height: 20
+        sourceComponent: Rectangle {
+            implicitWidth: parent.width / 2
+        }
+    }
+    // A child that fills a ColumnLayout's width has the layout's, which is set, though its own
+    // implicit width follows its width, as a Column's with a Text as wide as itself does.
+    ColumnLayout {
+        width: 100
+
+        Column {
+            id: masthead
+            Layout.fillWidth: true
+
+            Text {
+                width: masthead.width
+                wrapMode: Text.WordWrap
+                text: "As wide as the column"
+            }
         }
     }
 }
