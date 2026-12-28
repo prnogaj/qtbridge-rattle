@@ -1,0 +1,12 @@
+"""tally: the smallest bridge program with a verdict. bazel run //apps/tally"""
+
+load("//bazel:defs.bzl", "qml_test", "rattle_qt_proved_app")
+
+rattle_qt_proved_app(name = "tally")
+
+qml_test(
+    name = "tally_test",
+    size = "small",
+    check = "tests/tally_check.qml",
+    program = ":tally",
+)

@@ -43,7 +43,7 @@ cp demos/common/qml/*.qml "$tmp/common/"
   done
 } >"$tmp/common/qmldir"
 
-# Each program's backend, as an import folder of its module's URI (rattle_qt_app's `uri`, or by
+# Each program's backend, as an import folder of its module's URI (the `uri` of its rattle_qt_app or rattle_qt_proved_app, or by
 # default its folder's name).
 while read -r build; do
   dir=$(dirname "$build")
@@ -51,7 +51,7 @@ while read -r build; do
   uri=${uri:-$(basename "$dir")}
   mapfile -t sources < <(find "$dir/src" -name '*.rt' | sort)
   python3 -I scripts/qmltypes.py "$uri" "$tmp/${uri//.//}" "${sources[@]}"
-done < <(git ls-files --cached --others --exclude-standard '*BUILD.bazel' | xargs grep -l '^rattle_qt_app(')
+done < <(git ls-files --cached --others --exclude-standard '*BUILD.bazel' | xargs grep -lE '^rattle_qt_(proved_)?app\(')
 
 if [ $# -gt 0 ]; then
   files=("$@")

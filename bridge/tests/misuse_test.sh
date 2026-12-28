@@ -8,10 +8,19 @@ export QT_QPA_PLATFORM=offscreen
 export RB_LOAD_QML="$PWD/$2"
 export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}"
 
-failures=0
+results=$(mktemp -d)
+trap 'rm -rf "$results"' EXIT
+cases=0
 
 # expect <mode> <status: abort or 0> <text the output must contain>
+# Starts the case, with as many at once as there are processors. The end prints them in order.
 expect() {
+    while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n; done
+    cases=$((cases + 1))
+    run_case "$@" >"$results/$(printf %03d "$cases")" &
+}
+
+run_case() {
     local mode="$1" want="$2" text="$3" output status
     output=$(MISUSE="$mode" "$program" 2>&1)
     status=$?
@@ -27,7 +36,6 @@ expect() {
     else
         echo "FAIL  $mode: status $status, output:"
         sed 's/^/      /' <<<"$output"
-        failures=$((failures + 1))
     fi
 }
 
@@ -60,8 +68,27 @@ expect gadget-arg abort "not a gadget argument: '0'"
 expect gadget-result abort "result of the wrong type: 'Probe.spot'"
 expect member-twice abort "member declared twice: 'Twice.countChanged'"
 expect object-param abort "object parameter: 'sent(object thing)'"
+expect served-default 0 "no reply for property 0 of served object 0, so QML gets a default"
+expect served-late-init abort "the application was made before: 'rb_served_init'"
+expect served-two-arguments abort "served method takes more than one argument: 'run(int,int)'"
+expect served-takes-string abort "type that a served class can't take: 'report(QString)'"
+expect served-gives-object abort "type that a served class can't give: 'object value'"
+expect served-early abort "called before rb_served_start: 'rb_served_next'"
+expect served-early-status abort "the application has not finished: 'rb_served_status'"
+expect served-start-twice abort "started twice: 'qrc:/qt/qml/misuse/Main.qml'"
+expect served-outside abort "served object used outside rb_served_next: 'Probe'"
+expect served-unanswered abort "event was not answered: 'rb_served_next'"
+expect served-wrong-reply abort "event wants no such reply: 'rb_reply_bool'"
+expect served-reply-twice abort "event wants no such reply: 'rb_reply_int'"
+expect served-no-argument abort "event has no such argument: 'rb_event_int'"
+expect served-bad-notify abort "event's object has no such property: 'rb_event_notify'"
+expect served-changed abort "event was changed: 'rb_reply_default'"
 expect init-after-exec abort "the application has finished: 'rb_app_init'"
 
+wait
+cat "$results"/*
+passed=$(cat "$results"/* | grep -c '^PASS  ')
+failures=$((cases - passed))
 if [ "$failures" -gt 0 ]; then
     echo "$failures failed"
     exit 1

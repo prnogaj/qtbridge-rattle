@@ -55,6 +55,10 @@
 #include <new>
 #include <vector>
 
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+
 // ---- Values -----------------------------------------------------------------
 
 struct rb_args {
@@ -1456,6 +1460,275 @@ int32_t rb_app_exec(void)
     g_engine = nullptr;
     g_appState = AppState::Finished;
     return status;
+}
+
+} // extern "C"
+
+// ---- Served programs -------------------------------------------------------------
+//
+// The program asks for events, so C never calls it. Qt runs on a stack of its own: rb_served_next
+// switches to it, and it switches back when QML needs the program, in the middle of the read,
+// write or call. All of it is one thread.
+
+namespace {
+
+constexpr size_t kServedStack = 8 * 1024 * 1024;
+
+struct Served {
+    rb_class *cls;
+    uint32_t id;
+    rb_object *object = nullptr;
+};
+
+struct Serving {
+    ucontext_t program;
+    ucontext_t qt;
+    QByteArray url;
+    bool started = false; // rb_served_start has run
+    bool running = false; // Qt's stack exists
+    bool onQtStack = false;
+    bool ended = false;
+    int status = 1;
+
+    // The event that waits. The program may move its rb_event, so what it passes is checked
+    // against these and not by its address. `event` is where the next one goes.
+    rb_event *event = nullptr;
+    uint32_t wants = RB_NOTHING;
+    uint32_t takes = RB_NOTHING;
+    const rb_args *args = nullptr;
+    rb_ret *out = nullptr;
+    rb_object *object = nullptr;
+    uint32_t objects = 0;
+};
+
+Serving &serving()
+{
+    static auto *const instance = new Serving;
+    return *instance;
+}
+
+uint32_t servedType(const ValueType &type, const QByteArray &where, bool taken)
+{
+    if (type.is(Type::Void))
+        return RB_NOTHING;
+    if (type.is(Type::Bool))
+        return RB_BOOL;
+    if (type.is(Type::Int))
+        return RB_INT;
+    if (type.is(Type::String) && !taken)
+        return RB_STRING;
+    fail(taken ? "type that a served class can't take" : "type that a served class can't give", where);
+}
+
+// Hands the program an event, and returns once it asks for the next one.
+void ask(uint32_t kind, const Served &served, uint32_t member, uint32_t wants, uint32_t takes,
+         const rb_args *args, rb_ret *out)
+{
+    Serving &s = serving();
+    if (!s.onQtStack)
+        fail("served object used outside rb_served_next", served.cls->name);
+    *s.event = {kind, served.id, member, wants, takes, uint32_t(served.cls->properties.size())};
+    s.wants = wants;
+    s.takes = takes;
+    s.args = args;
+    s.out = out;
+    s.object = served.object;
+    s.onQtStack = false;
+    swapcontext(&s.qt, &s.program);
+}
+
+void servedRead(void *ctx, uint32_t property, rb_ret *out)
+{
+    const auto &served = *static_cast<Served *>(ctx);
+    const auto &declared = served.cls->properties[property];
+    ask(RB_READ, served, property, servedType(declared.type, declared.name, false), RB_NOTHING, nullptr, out);
+}
+
+void servedWrite(void *ctx, uint32_t property, const rb_args *value)
+{
+    const auto &served = *static_cast<Served *>(ctx);
+    const auto &declared = served.cls->properties[property];
+    ask(RB_WRITE, served, property, RB_NOTHING, servedType(declared.type, declared.name, true), value, nullptr);
+}
+
+void servedInvoke(void *ctx, uint32_t method, const rb_args *args, rb_ret *out)
+{
+    const auto &served = *static_cast<Served *>(ctx);
+    const Decl &declared = served.cls->methods[method];
+    const uint32_t takes =
+        declared.params.empty() ? uint32_t(RB_NOTHING) : servedType(declared.params[0].type, declared.name, true);
+    ask(RB_INVOKE, served, method, servedType(declared.result, declared.name, false), takes, args, out);
+}
+
+void serveQt()
+{
+    Serving &s = serving();
+    if (rb_app_load(reinterpret_cast<const uint8_t *>(s.url.constData()), size_t(s.url.size())))
+        s.status = rb_app_exec();
+    else
+        g_appState = AppState::Finished;
+    s.ended = true;
+    s.onQtStack = false;
+    // uc_link goes back to the program.
+}
+
+void requireTakes(const rb_event *event, uint32_t type, const char *what)
+{
+    const Serving &s = serving();
+    if (event->takes != s.takes || s.takes != type)
+        fail("event has no such argument", what);
+}
+
+rb_ret *requireWants(rb_event *event, uint32_t type, const char *what)
+{
+    Serving &s = serving();
+    if (event->wants != s.wants || s.wants != type)
+        fail("event wants no such reply", what);
+    s.wants = RB_NOTHING;
+    event->wants = RB_NOTHING;
+    return s.out;
+}
+
+} // namespace
+
+extern "C" {
+
+void rb_served_init(void)
+{
+    // By default, Qt's JavaScript engine takes any stack but the thread's own for an overflow.
+    // It reads this once, as the first engine is made.
+    if (g_appState != AppState::None)
+        fail("the application was made before", "rb_served_init");
+    if (!qEnvironmentVariableIsSet("QV4_MAX_CALL_DEPTH"))
+        qputenv("QV4_MAX_CALL_DEPTH", "1000");
+    rb_app_init();
+}
+
+uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *members, size_t members_len)
+{
+    rb_class *cls = rb_class_new(name, name_len);
+    const auto declare = [cls](const QByteArray &text, auto function, auto... more) {
+        function(cls, reinterpret_cast<const uint8_t *>(text.constData()), size_t(text.size()), more...);
+    };
+    for (const QByteArray &part : bytes(members, members_len).split(';')) {
+        QByteArray member = part.trimmed();
+        if (member.contains('(')) {
+            declare(member, rb_class_method);
+            const Decl &method = cls->methods.back();
+            if (method.params.size() > 1)
+                fail("served method takes more than one argument", method.signature());
+            servedType(method.result, method.signature(), false);
+            for (const Param &param : method.params)
+                servedType(param.type, method.signature(), true);
+        } else {
+            static const QByteArray prefix = "writable ";
+            const bool writable = member.startsWith(prefix);
+            if (writable)
+                member = member.mid(prefix.size()).trimmed();
+            declare(member, rb_class_property, writable);
+            servedType(cls->properties.back().type, member, writable);
+        }
+    }
+    rb_class_handlers(cls, servedRead, servedWrite, servedInvoke, nullptr);
+    auto *served = new Served{cls, serving().objects++}; // Lives until the exit, as the object does.
+    served->object = rb_object_new(cls, served);
+    rb_expose(name, name_len, served->object);
+    return served->id;
+}
+
+void rb_served_start(const uint8_t *url, size_t url_len)
+{
+    requireNotFinished("rb_served_start");
+    requireGuiThread("rb_served_start");
+    Serving &s = serving();
+    if (s.started)
+        fail("started twice", bytes(url, url_len));
+    s.started = true;
+    s.url = bytes(url, url_len);
+}
+
+bool rb_served_next(rb_event *event)
+{
+    Serving &s = serving();
+    if (s.ended)
+        return false;
+    requireGuiThread("rb_served_next");
+    if (!s.started)
+        fail("called before rb_served_start", "rb_served_next");
+    if (s.wants != RB_NOTHING)
+        fail("event was not answered", "rb_served_next");
+    s.event = event;
+    s.takes = RB_NOTHING;
+    s.onQtStack = true;
+    if (!s.running) {
+        s.running = true;
+        const size_t guard = size_t(sysconf(_SC_PAGESIZE));
+        void *stack = mmap(nullptr, kServedStack + guard, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+        if (stack == MAP_FAILED || mprotect(stack, guard, PROT_NONE) != 0 || getcontext(&s.qt) != 0)
+            fail("no memory for Qt's stack", "rb_served_next");
+        s.qt.uc_stack.ss_sp = static_cast<char *>(stack) + guard;
+        s.qt.uc_stack.ss_size = kServedStack;
+        s.qt.uc_link = &s.program;
+        makecontext(&s.qt, serveQt, 0);
+    }
+    swapcontext(&s.program, &s.qt);
+    if (s.ended)
+        *event = {};
+    return !s.ended;
+}
+
+uint8_t rb_served_status(void)
+{
+    if (!serving().ended)
+        fail("the application has not finished", "rb_served_status");
+    return uint8_t(serving().status);
+}
+
+bool rb_event_bool(const rb_event *event)
+{
+    requireTakes(event, RB_BOOL, "rb_event_bool");
+    return rb_arg_bool(serving().args, 0);
+}
+
+int32_t rb_event_int(const rb_event *event)
+{
+    requireTakes(event, RB_INT, "rb_event_int");
+    return int32_t(rb_arg_int(serving().args, 0)); // QML's int has 32 bits.
+}
+
+void rb_reply_bool(rb_event *event, bool value) { rb_ret_bool(requireWants(event, RB_BOOL, "rb_reply_bool"), value); }
+void rb_reply_int(rb_event *event, int32_t value) { rb_ret_int(requireWants(event, RB_INT, "rb_reply_int"), value); }
+
+void rb_reply_string(rb_event *event, const uint8_t *utf8, size_t len)
+{
+    rb_ret_string(requireWants(event, RB_STRING, "rb_reply_string"), utf8, len);
+}
+
+void rb_reply_default(rb_event *event)
+{
+    const Serving &s = serving();
+    if (event->wants != s.wants)
+        fail("event was changed", "rb_reply_default");
+    if (s.wants == RB_NOTHING)
+        return;
+    qWarning("rattlebridge: no reply for %s %u of served object %u, so QML gets a default",
+             event->kind == RB_READ ? "property" : "method", event->member, event->object);
+    switch (s.wants) {
+    case RB_BOOL:
+        return rb_reply_bool(event, false);
+    case RB_INT:
+        return rb_reply_int(event, 0);
+    default:
+        return rb_reply_string(event, nullptr, 0);
+    }
+}
+
+void rb_event_notify(const rb_event *event, uint32_t property)
+{
+    if (property >= event->properties || !serving().object)
+        fail("event's object has no such property", "rb_event_notify");
+    rb_notify(serving().object, property);
 }
 
 } // extern "C"

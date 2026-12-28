@@ -3,7 +3,7 @@
 Rattle builds with Bazel, so the bridge does too. The rules are in [bazel/defs.bzl](../bazel/defs.bzl):
 
 ```python
-load("//bazel:defs.bzl", "qml_module", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_module", "qml_test", "rattle_qt_app", "rattle_qt_proved_app")
 ```
 
 ## rattle_qt_app
@@ -30,6 +30,14 @@ A Qt Quick program whose `main` is Rattle's: `src/main.rt` and the rest of `src/
 | `**kwargs` | Passed on to Rattle's `rattle_binary`, such as `o3` or `visibility`. |
 
 It makes `NAME_qml`, the program's QML module, and builds the program unproved: C calls into it, and Rattle proves only code that it alone calls. The crates the program uses keep their proofs, but their code runs at an unproved build's speed, about half a proved program's for the ray tracer ([troubleshooting.md](troubleshooting.md#slower-than-rattles-own-programs)).
+
+## rattle_qt_proved_app
+
+```python
+rattle_qt_proved_app(name = "tally")
+```
+
+A Qt Quick program with a verdict, which C never calls: see [Programs with a verdict](proved-programs.md). It takes what `rattle_qt_app` does, and uses the `served` crate in place of `qt`. Its proofs are in `proofs/`. `axioms` lists other foreign functions whose contracts the verdict may assume, besides `served`'s, and `NAME.verdict.axioms` is the list of them all.
 
 ## qml_module
 

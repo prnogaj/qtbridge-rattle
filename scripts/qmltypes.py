@@ -8,6 +8,8 @@ them, and writes OUT_DIR/qmldir and OUT_DIR/<uri>.qmltypes for the module URI. A
 `singleton` is the singleton of that name, which `expose()` registers at run time. Gadgets are
 value types. qmllint, given OUT_DIR's parent as an import folder, then checks QML's use of them.
 
+In a program with a verdict, it reads each call `served::object(b"Name", b"members")` instead.
+
 Classes made at run time with `Class::new`, and objects exposed with `Object::expose`, aren't
 declarations, so they aren't here. A type this doesn't know is an error, not a guess.
 """
@@ -165,6 +167,37 @@ def parse_gadget(body):
     return {"name": m.group(1), "fields": fields}
 
 
+SERVED = {"bool": "bool", "int": "i32", "string": "String"}
+
+
+def served_type(word, where):
+    if word not in SERVED:
+        raise Error(f"{where}: a served object has no type {word!r}")
+    return SERVED[word]
+
+
+def served_objects(text):
+    """The class of each `served::object(b"Name", b"int count; writable int step; void add(int by)")`."""
+    for call in re.finditer(r"\bserved::object\s*\(", text):
+        m = re.compile(r'\s*b"(\w+)"\s*,\s*b"([^"\\]*)"\s*,?\s*\)').match(text, call.end())
+        if not m:
+            raise Error("served::object takes two literals, b\"Name\" and b\"members\"")
+        cls = {"name": m.group(1), "singleton": True, "properties": [], "signals": [], "methods": []}
+        for member in m.group(2).split(";"):
+            where = f"{cls['name']}: {member.strip()!r}"
+            pm = re.fullmatch(r"\s*(writable\s+)?(\w+)\s+(\w+)\s*", member)
+            mm = re.fullmatch(r"\s*(\w+)\s+(\w+)\s*\(\s*(?:(\w+)\s+(\w+))?\s*\)\s*", member)
+            if pm:
+                cls["properties"].append((pm.group(3), served_type(pm.group(2), where), bool(pm.group(1))))
+            elif mm:
+                args = [(mm.group(4), served_type(mm.group(3), where))] if mm.group(3) else []
+                ret = None if mm.group(1) == "void" else served_type(mm.group(1), where)
+                cls["methods"].append((mm.group(2), args, ret))
+            else:
+                raise Error(f"bad member of {where}")
+        yield cls
+
+
 def cpp_type(rattle, gadgets, where):
     base = rattle.split("::")[-1].strip()
     if base in SCALARS:
@@ -251,6 +284,9 @@ def main(argv):
                 if "$" in body:
                     continue
                 c = parse_class(body)
+                c["file"] = path
+                classes.append(c)
+            for c in served_objects(text):
                 c["file"] = path
                 classes.append(c)
         names = [c["name"] for c in classes if c["singleton"]]

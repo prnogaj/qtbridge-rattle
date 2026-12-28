@@ -93,6 +93,12 @@ The calls that would run QML at once, `rb_app_load` and `rb_app_exec`, abort whe
 
 Under Rattle, C code runs on the stack of the Rattle function that calls it, with the room that `foreign_stack` sets. Qt's event loop, the QML engine and the scene graph run under `main`, so `rattle_qt_app` sets 4 MiB.
 
+## Served programs
+
+A [program with a verdict](proved-programs.md) can't have an `extern "C" fn`, so the runtime turns the calls around. `rb_served_next` switches to a second stack, on the same thread, where Qt runs. When QML reads, writes or calls, the runtime fills in the `rb_event` and switches back, so `rb_served_next` returns in the middle of QML's call. The next `rb_served_next` ends that call. The rest of the runtime doesn't differ: the switch sits behind the same three callbacks that other classes have, and notifications wait for the end of the call as usual.
+
+Qt's JavaScript engine takes any stack but the thread's own for an overflow, so `rb_served_init` has it count calls instead, with `QV4_MAX_CALL_DEPTH`, before it makes the engine.
+
 ## Lifetime
 
 Objects and models are made with `QQmlEngine::CppOwnership` and never deleted, so QML's collector can't take them, and a handle in Rattle never dangles. `Object` is `Copy`: a handle, not an owner. This suits applications, whose objects live as long as their window. Objects that come and go are a gap, listed under [Limits](../README.md#limits).
@@ -107,6 +113,7 @@ Only `bazel test //...`, with Rattle's compiler, shows that Rattle accepts the c
 
 ## Why not...
 
+- **...events for every program?** Callbacks reach a class's own methods with any number of arguments, and gadgets, models and threads work with them. A served program gives those up for a verdict.
 - **...a C++ host that calls into Rattle?** The first version had one. With Rattle owning `main`, a program is one Rattle binary, and is built and run like any other.
 - **...generating C++ with moc?** Rattle has no build scripts or procedural macros to drive it. Signature strings need nothing but `macro_rules!`.
 - **...singletons, and not context properties or required properties?** `rb_expose` records each object, and the first `rb_app_load` registers it with `qmlRegisterSingletonInstance` in the module whose URL it loads. Unlike a context property, a singleton has a type that qmllint can know: [scripts/qmltypes.py](../scripts/qmltypes.py) writes it from the `qobject!` declarations, as Qt's `qmltyperegistrar` does from moc's output. Unlike required properties, a singleton needs nothing in the QML's root item, so a check can replace a program's QML and use the same objects, and every file of the module reaches it without passing it down.

@@ -60,6 +60,7 @@ rattle_qt_app(name = "hello")   # src/main.rt, with qml/ built into the program
 | [bridge/](bridge) | The C ABI ([rattlebridge.h](bridge/include/rattlebridge.h)) and its Qt runtime, which builds each class's and each gadget's `QMetaObject` at run time. No moc and no code generation. |
 | [bazel/](bazel) | `rattle_qt_app`, `qml_module` and `qml_test`, and the repository rule that finds Qt. |
 | [apps/hello](apps/hello) | The smallest program. |
+| [apps/tally](apps/tally) | The smallest program with a verdict: C never calls it, and all of its Rattle code is proved. |
 | [demos/life](demos/life) | Conway's Game of Life: properties, a writable property, signals, methods with arguments, and a list model with a row per cell. |
 | [demos/tracer](demos/tracer) | A viewer for the verified ray tracer in Rattle's examples: rendering on a thread of its own, notifications from that thread, pictures served to QML, and a gadget for each finished render. |
 | [qt/tests/counter](qt/tests/counter) | Every section of `qobject!`, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML. |
@@ -86,6 +87,7 @@ scripts/lint_qml.sh                    # qmllint over the QML, with Verify: no b
 
 - [Getting started](docs/getting-started.md): setup, a first program, running and testing it.
 - [The qt crate](docs/qt-crate.md): `qobject!`, `list_model!`, `gadget!`, threads, pictures, and the classes under the macros.
+- [Programs with a verdict](docs/proved-programs.md): `apps/tally`, whose Rattle code is all proved, and what that covers.
 - [Bazel rules](docs/bazel.md): `rattle_qt_app`, `qml_module`, `qml_test`, and how Qt is found.
 - [How it works](docs/architecture.md): the C ABI, the runtime, and why it is built this way.
 - [Verifying QML](docs/verification.md): what qmllint and the Verify plugin check, and how to add a check.

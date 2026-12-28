@@ -1,0 +1,222 @@
+//! A Qt Quick program that C never calls, so that it can have a verdict. The program asks for each
+//! event, which is a read, a write or a call that QML is waiting on, and answers it:
+//!
+//!     served::init();
+//!     served::object(b"Tally", b"int count; void add(int by)");
+//!     let mut event = served::start(b"qrc:/qt/qml/tally/Main.qml");
+//!     while served::next(&mut event) {
+//!         answer(&mut event);
+//!     }
+//!     served::status()
+//!
+//! The contracts are the protocol: an event that wants a reply gets one, of the type it wants and
+//! once, before the next event. What the bridge itself does is an axiom of each program that uses
+//! this crate, and its verdict lists them.
+
+use std::marker::PhantomData;
+
+const READ: u32 = 0;
+const WRITE: u32 = 1;
+const BOOL: u32 = 1;
+const INT: u32 = 2;
+const TEXT: u32 = 3;
+
+/// What QML is waiting on. `wants` is the type of the reply that is still due, and `takes` is the
+/// type of the value that was written or passed. Only `start` makes one, and it stays on its
+/// thread, which is Qt's.
+#[derive(Drop)]
+#[repr(C)]
+pub struct Event {
+    kind: u32,
+    object: u32,
+    member: u32,
+    wants: u32,
+    takes: u32,
+    properties: u32,
+    not_send: PhantomData<*mut u8>,
+}
+
+// Each contract is an axiom: it has to be true of every call. A function with no mark may abort,
+// which the bridge does on misuse that its contract doesn't rule out.
+mod ffi {
+    use super::Event;
+
+    unsafe extern "C" {
+        pub safe fn rb_served_init();
+        pub safe fn rb_served_object(name: &[u8], members: &[u8]) -> u32;
+        pub safe fn rb_served_start(url: &[u8]);
+        pub safe fn rb_served_status() -> u8;
+
+        // It may never return, as while a window stays open and nobody touches it.
+        #[never_panics]
+        pub safe fn rb_served_next(event: &mut Event) -> bool
+            requires { event.old.wants ≡ 0 }
+            ensures { result ≡ false → event.new.wants ≡ 0 };
+
+        #[total]
+        pub safe fn rb_event_bool(event: &Event) -> bool
+            requires { event.now.takes ≡ 1 };
+
+        #[total]
+        pub safe fn rb_event_int(event: &Event) -> i32
+            requires { event.now.takes ≡ 2 };
+
+        #[total]
+        pub safe fn rb_reply_bool(event: &mut Event, value: bool)
+            requires { event.old.wants ≡ 1 }
+            ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
+
+        #[total]
+        pub safe fn rb_reply_int(event: &mut Event, value: i32)
+            requires { event.old.wants ≡ 2 }
+            ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
+
+        #[total]
+        pub safe fn rb_reply_string(event: &mut Event, utf8: &[u8])
+            requires { event.old.wants ≡ 3 }
+            ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
+
+        #[total]
+        pub safe fn rb_reply_default(event: &mut Event)
+            ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
+
+        #[total]
+        pub safe fn rb_event_notify(event: &Event, property: u32)
+            requires { property < event.now.properties };
+    }
+}
+
+/// Makes the application. Call it first.
+pub fn init() {
+    ffi::rb_served_init()
+}
+
+/// Makes an object that QML sees as the singleton `name`, and returns its id: 0, 1, .. in order.
+/// `members` declares its properties and methods, as "int count; writable int step; void add(int by)".
+/// Each kind is numbered in order.
+pub fn object(name: &[u8], members: &[u8]) -> u32 {
+    ffi::rb_served_object(name, members)
+}
+
+/// Says which QML to load. It aborts if it is called twice, so a program has one `Event`.
+pub fn start(url: &[u8]) -> Event
+    ensures { result.wants ≡ 0 }
+{
+    ffi::rb_served_start(url);
+    Event { kind: READ, object: 0, member: 0, wants: 0, takes: 0, properties: 0, not_send: PhantomData }
+}
+
+/// Runs Qt until QML needs the program. Returns false once the application has ended.
+#[never_panics]
+pub fn next(event: &mut Event) -> bool
+    requires { event.old.wants ≡ 0 }
+    ensures { result ≡ false → event.new.wants ≡ 0 }
+{
+    ffi::rb_served_next(event)
+}
+
+/// The exit status, once `next` has returned false.
+pub fn status() -> u8 {
+    ffi::rb_served_status()
+}
+
+impl Event {
+    /// The object that QML uses, as `object` returned it.
+    #[total]
+    pub fn object(&self) -> u32 {
+        self.object
+    }
+
+    /// The property that is read or written, or the method that is called.
+    #[total]
+    pub fn member(&self) -> u32 {
+        self.member
+    }
+
+    #[total]
+    pub fn is_read(&self) -> bool {
+        self.kind == READ
+    }
+
+    #[total]
+    pub fn is_write(&self) -> bool {
+        self.kind == WRITE
+    }
+
+    #[total]
+    pub fn wants_bool(&self) -> bool
+        ensures { result ≡ true → self.now.wants ≡ 1 }
+    {
+        self.wants == BOOL
+    }
+
+    #[total]
+    pub fn wants_int(&self) -> bool
+        ensures { result ≡ true → self.now.wants ≡ 2 }
+    {
+        self.wants == INT
+    }
+
+    #[total]
+    pub fn wants_string(&self) -> bool
+        ensures { result ≡ true → self.now.wants ≡ 3 }
+    {
+        self.wants == TEXT
+    }
+
+    /// The value written or passed, if it is a bool.
+    #[total]
+    pub fn bool(&self) -> Option<bool> {
+        if self.takes == BOOL { Some(ffi::rb_event_bool(self)) } else { None }
+    }
+
+    /// The value written or passed, if it is an int. QML may pass any.
+    #[total]
+    pub fn int(&self) -> Option<i32> {
+        if self.takes == INT { Some(ffi::rb_event_int(self)) } else { None }
+    }
+
+    #[total]
+    pub fn reply_bool(&mut self, value: bool)
+        requires { self.old.wants ≡ 1 }
+        ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
+    {
+        ffi::rb_reply_bool(self, value)
+    }
+
+    #[total]
+    pub fn reply_int(&mut self, value: i32)
+        requires { self.old.wants ≡ 2 }
+        ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
+    {
+        ffi::rb_reply_int(self, value)
+    }
+
+    #[total]
+    pub fn reply_string(&mut self, utf8: &[u8])
+        requires { self.old.wants ≡ 3 }
+        ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
+    {
+        ffi::rb_reply_string(self, utf8)
+    }
+
+    /// Ends the answer. If a reply is still due, QML gets false, 0 or "", and the bridge warns.
+    #[total]
+    pub fn finish(&mut self)
+        ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
+    {
+        ffi::rb_reply_default(self)
+    }
+
+    /// Tells QML that a property of this event's object changed, if it has that property. QML
+    /// hears of it once the event is answered. Returns whether it has.
+    #[total]
+    pub fn notify(&self, property: u32) -> bool {
+        if property < self.properties {
+            ffi::rb_event_notify(self, property);
+            true
+        } else {
+            false
+        }
+    }
+}

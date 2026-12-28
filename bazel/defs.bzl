@@ -72,6 +72,40 @@ def rattle_qt_app(name, uri = None, qml = None, deps = [], cc_deps = [], foreign
         **kwargs
     )
 
+def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], axioms = [], foreign_stack = QT_FOREIGN_STACK, **kwargs):
+    """A Qt Quick program with a verdict: src/main.rt, with its proofs in proofs/ and QML in qml/.
+
+    C never calls it. Its `main` asks for events with the `served` crate (//qt/served), as
+    apps/tally does. The contracts of that crate's C functions are the verdict's axioms, and
+    NAME.verdict.axioms lists them.
+
+    Args:
+      name: the program.
+      uri: its QML module's URI, as for rattle_qt_app.
+      qml: its QML files and assets, as for rattle_qt_app.
+      deps: the Rattle crates it uses, besides std and served.
+      cc_deps: the C and C++ libraries it calls, besides the bridge.
+      axioms: paths of other foreign functions whose contracts the verdict may assume.
+      foreign_stack: bytes of stack for what Qt does on the program's own stack, as it is set up.
+      **kwargs: for rattle_binary.
+    """
+    module = name + "_qml"
+    qml_module(
+        name = module,
+        srcs = native.glob(["qml/**"]) if qml == None else qml,
+        strip_prefix = "qml",
+        uri = uri or native.package_name().split("/")[-1],
+        visibility = kwargs.get("visibility"),
+    )
+    rattle_binary(
+        name = name,
+        axioms = ["served"] + axioms,
+        cc_deps = [Label("//:bridge"), ":" + module] + cc_deps,
+        deps = [Label("@rattle//library/std"), Label("//qt/served")] + deps,
+        foreign_stack = foreign_stack,
+        **kwargs
+    )
+
 def _alias(src, strip_prefix):
     if strip_prefix and src.startswith(strip_prefix + "/"):
         return src[len(strip_prefix) + 1:]

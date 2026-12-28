@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tally.crate.given use serve-given
+from RattleGenerated.Prelude use ◌≡◌
+
+-- Each event is answered before the next is asked for.
+abbrev pub serve {𝓁} : serve-given {𝓁, _}
+serve = record { loop-event = λ now. now.event.old.wants ≡ 0 }

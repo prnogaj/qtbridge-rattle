@@ -6,7 +6,8 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 
 - `bridge/include/rattlebridge.h`: the C ABI. `bridge/src/runtime.cpp`: its Qt runtime (QMetaObjectBuilder, no moc). `bridge/tests/`: misuse tests.
 - `qt/src/lib.rt`: the `qt` crate (`App`, `qobject!`, `list_model!`, `gadget!`, `Class`, `Model`, `publish_image`). `qt/tests/counter`: every `qobject!` section, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML.
-- `bazel/defs.bzl`: `rattle_qt_app`, `qml_module`, `qml_test`. `bazel/qt.bzl`: finds Qt as `@qt6`.
+- `qt/served`: the `served` crate, for programs with a verdict, which ask for events and have no callbacks. `apps/tally` is one, in plain Rattle with contracts. See `docs/proved-programs.md`.
+- `bazel/defs.bzl`: `rattle_qt_app`, `rattle_qt_proved_app`, `qml_module`, `qml_test`. `bazel/qt.bzl`: finds Qt as `@qt6`.
 - `apps/hello`, `demos/life`, `demos/tracer`: programs. `demos/life/rules`: Life's rules as a crate with no Qt, and its `rattle_test`. Each is `src/main.rt` + `qml/` + `tests/<name>_check.qml`.
 - `demos/common`: shared QML components (`import common`). `Theme` is a singleton; the buttons and sliders take Tab focus and keys.
 - `verify/`: Verify, a qmllint plugin (`plugin/verify.cpp`, on Qt's QQmlSA API) that finds binding loops, and input that Tab can't reach or leave. `tests/`: a QML file per case, whose `// expect:` lines are its warnings and `// qt:` lines what Qt reports itself. `summarize.sh`: what components pass on to the files that use them. See `docs/verification.md`.
@@ -27,7 +28,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 | `scripts/check_with_rustc.sh` | rustc | the qt crate, hello, counter and Life compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
 | `bazel test //bridge/...` | Qt | the runtime's rules, broken on purpose from C. |
 | `bazel test //verify/...` | Qt | the Verify plugin, against the files in `verify/tests`, and the same files run in Qt. |
-| `scripts/lint_qml.sh` | Qt, Bazel | qmllint over all QML, with the Verify plugin: no warnings, so no binding loops and nothing out of the keyboard's reach. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!` and `gadget!` declarations. |
+| `scripts/lint_qml.sh` | Qt, Bazel | qmllint over all QML, with the Verify plugin: no warnings, so no binding loops and nothing out of the keyboard's reach. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!`, `gadget!` and `served::object` declarations. |
 | `bazel test //...` | Rattle's compiler (`third_party/rattle/build/rattle`) | everything, built by Rattle. |
 
 The `/run-checks` skill says how to read failures.
@@ -45,7 +46,7 @@ Rattle files are `.rt` and start with `#![dialect(Rust)]`. The dialect is close 
 
 ## Rules for changes
 
-- **The C ABI is one contract in four places.** A change to `rattlebridge.h` also changes `runtime.cpp`, the `unsafe extern "C"` block in `qt/src/lib.rt`, and the docs; `bridge/tests/misuse.c` too if it calls what changed. Use the `/bridge-abi-change` skill.
+- **The C ABI is one contract in four places.** A change to `rattlebridge.h` also changes `runtime.cpp`, the `unsafe extern "C"` block in `qt/src/lib.rt` (or `qt/served/src/lib.rt` for `rb_served_*`, `rb_event_*` and `rb_reply_*`, whose contracts are axioms and have to be true of every call), and the docs; `bridge/tests/misuse.c` too if it calls what changed. Use the `/bridge-abi-change` skill.
 - **The bridge never fails silently.** Misuse aborts through `fail()` with a message naming the rule, and `bridge/tests/misuse_test.sh` checks each message. A new rule gets a new case there and a row in `docs/troubleshooting.md`.
 - **QML never runs inside a callback.** Notifications are queued (`enqueue`). Anything that would run QML at once calls `requireOutsideCallback`. Anything that makes QObjects calls `requireGuiThread`.
 - **A program's QML check covers its whole QML API.** When the API changes, change `tests/<name>_check.qml` with it.

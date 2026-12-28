@@ -218,6 +218,76 @@ bool rb_app_load(const uint8_t *url, size_t url_len);
 /* Runs the event loop until the last window closes, and returns the exit status. */
 int32_t rb_app_exec(void);
 
+/* ---- Served programs -----------------------------------------------------
+ *
+ * A program that C never calls. Rather than give a class callbacks, it makes served objects and
+ * asks for events in a loop, and each event is a read, a write or a call that QML is waiting on:
+ *
+ *     rb_served_init();
+ *     rb_served_object(S("Tally"), S("int count; writable int step; void add(int by)"));
+ *     rb_served_start(S("qrc:/qt/qml/tally/Main.qml"));
+ *     rb_event event = {0};
+ *     while (rb_served_next(&event)) {
+ *         if (event.wants == RB_INT) rb_reply_int(&event, count);
+ *         else ...
+ *     }
+ *     return rb_served_status();
+ *
+ * This is for programs with a verdict, which can't have an `extern "C" fn` for C to call.
+ *
+ * Qt runs on a stack of its own (8 MiB), on the thread that calls rb_served_next, and only while
+ * that call lasts. An event's `wants` says what to reply, once, before the next rb_served_next.
+ * An event that wants RB_NOTHING takes no reply. Keep one rb_event, and change none of its fields.
+ * No call takes a pointer that the bridge made, so a contract can say all that a call needs.
+ *
+ * JavaScript's recursion is limited to 1000 calls,
+ * unless QV4_MAX_CALL_DEPTH says otherwise. While an event waits, the program is inside a callback,
+ * as the rules above have it: notifications are delivered by the next rb_served_next.
+ */
+enum { RB_NOTHING = 0, RB_BOOL = 1, RB_INT = 2, RB_STRING = 3 }; /* rb_event's `wants` and `takes` */
+enum { RB_READ = 0, RB_WRITE = 1, RB_INVOKE = 2 };               /* rb_event's `kind` */
+
+typedef struct rb_event {
+    uint32_t kind;
+    uint32_t object; /* what rb_served_object returned */
+    uint32_t member; /* the property's or the method's id */
+    uint32_t wants;  /* the type of the reply that is still due */
+    uint32_t takes;  /* the type of the value written, or of the method's argument */
+    uint32_t properties; /* how many properties the object has */
+} rb_event;
+
+/* rb_app_init for a served program. Call it first, in place of rb_app_init. */
+void rb_served_init(void);
+
+/* Makes an object and exposes it as `name`, as rb_expose does. `members` declares its properties
+ * and methods, with `;` between them. Each kind is numbered in order. A property is a bool, int or
+ * string, and may be `writable` if it isn't a string. A method takes at most one bool or int.
+ * Returns the object's id: 0, 1, .. in order. */
+uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *members, size_t members_len);
+
+/* Says what the first rb_served_next loads, as rb_app_load would. */
+void rb_served_start(const uint8_t *url, size_t url_len);
+
+/* Runs Qt until QML needs the program, and fills in `event`. Returns false once the application
+ * has ended. */
+bool rb_served_next(rb_event *event);
+
+/* The exit status, once rb_served_next has returned false. It is 1 if the QML didn't load. */
+uint8_t rb_served_status(void);
+
+bool rb_event_bool(const rb_event *event);
+int32_t rb_event_int(const rb_event *event);
+
+void rb_reply_bool(rb_event *event, bool value);
+void rb_reply_int(rb_event *event, int32_t value);
+void rb_reply_string(rb_event *event, const uint8_t *utf8, size_t len);
+
+/* Replies false, 0 or "" to an event that still wants a reply, and warns that it did. */
+void rb_reply_default(rb_event *event);
+
+/* rb_notify for a property of the event's object. */
+void rb_event_notify(const rb_event *event, uint32_t property);
+
 #ifdef __cplusplus
 }
 #endif

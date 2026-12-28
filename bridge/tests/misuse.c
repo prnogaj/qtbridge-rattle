@@ -155,10 +155,61 @@ static void invoke_probe(void *ctx, uint32_t method, const rb_args *args, rb_ret
     finish(3);
 }
 
+/* The modes "served-*": a program that asks for events. The first is misuse.qml's read of
+ * Probe.value. "served-default" breaks nothing: it checks the warning. */
+static int serve(void)
+{
+    const char *members = "int value; void run(int seen)";
+    rb_event event = {0};
+    if (!strcmp(mode, "served-late-init"))
+        rb_app_init();
+    rb_served_init();
+    if (!strcmp(mode, "served-two-arguments"))
+        members = "void run(int seen, int row)";
+    else if (!strcmp(mode, "served-takes-string"))
+        members = "void report(string order)";
+    else if (!strcmp(mode, "served-gives-object"))
+        members = "object value";
+    rb_served_object(S("Probe"), S(members));
+    if (!strcmp(mode, "served-early"))
+        rb_served_next(&event);
+    if (!strcmp(mode, "served-early-status"))
+        rb_served_status();
+    if (!strcmp(mode, "served-outside"))
+        rb_app_load(S("qrc:/qt/qml/misuse/Main.qml"));
+    rb_served_start(S("qrc:/qt/qml/misuse/Main.qml"));
+    if (!strcmp(mode, "served-start-twice"))
+        rb_served_start(S("qrc:/qt/qml/misuse/Main.qml"));
+    if (!rb_served_next(&event) || event.kind != RB_READ || event.wants != RB_INT)
+        return 2;
+    if (!strcmp(mode, "served-unanswered")) {
+        rb_served_next(&event);
+    } else if (!strcmp(mode, "served-wrong-reply")) {
+        rb_reply_bool(&event, true);
+    } else if (!strcmp(mode, "served-reply-twice")) {
+        rb_reply_int(&event, 1);
+        rb_reply_int(&event, 2);
+    } else if (!strcmp(mode, "served-no-argument")) {
+        rb_event_int(&event);
+    } else if (!strcmp(mode, "served-bad-notify")) {
+        rb_event_notify(&event, 1);
+    } else if (!strcmp(mode, "served-changed")) {
+        event.wants = RB_NOTHING;
+        rb_reply_default(&event);
+    } else if (!strcmp(mode, "served-default")) {
+        rb_reply_default(&event);
+        finish(0);
+    }
+    printf("the bridge let '%s' through\n", mode);
+    return 3;
+}
+
 int main(void)
 {
     if (getenv("MISUSE"))
         mode = getenv("MISUSE");
+    if (!strncmp(mode, "served-", 7))
+        return serve();
     rb_gadget_declare(S("Spot"), S("int x, string tag"));
     probe_class = rb_class_new(S("Probe"));
     rb_class_property(probe_class, S("int value"), false);

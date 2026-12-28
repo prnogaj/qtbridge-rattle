@@ -1,0 +1,81 @@
+//! The smallest Qt Quick program with a verdict. QML may pass any int, at any time, and the
+//! count stays within its limit, every read gets an answer, and nothing after the setup panics.
+
+const LIMIT: u32 = 100;
+
+// The numbers of the members that `main` declares.
+const COUNT: u32 = 0;
+const FULL: u32 = 1;
+const ADD: u32 = 0;
+const CLEAR: u32 = 1;
+
+#[derive(Drop)]
+struct Tally {
+    count: u32,
+    ghost within: { count ≤ 100 },
+}
+
+impl Tally {
+    /// Adds up to the limit. A negative number adds nothing.
+    #[total]
+    fn add(&mut self, by: i32)
+        ensures { self.old.count ≤ self.new.count }
+    {
+        if by > 0 {
+            let room = LIMIT - self.count;
+            let by = by as u32;
+            self.count += if by < room { by } else { room };
+        }
+    }
+
+    #[total]
+    fn clear(&mut self)
+        ensures { self.new.count ≡ 0 }
+    {
+        self.count = 0;
+    }
+
+    /// Answers one event.
+    #[total]
+    fn answer(&mut self, event: &mut served::Event)
+        ensures { event.new.wants ≡ 0 }
+    {
+        if event.is_read() {
+            if event.member() == COUNT && event.wants_int() {
+                event.reply_int(self.count as i32);
+            } else if event.member() == FULL && event.wants_bool() {
+                event.reply_bool(self.count == LIMIT);
+            }
+        } else if event.member() == ADD {
+            if let Some(by) = event.int() {
+                self.add(by);
+            }
+            event.notify(COUNT);
+            event.notify(FULL);
+        } else if event.member() == CLEAR {
+            self.clear();
+            event.notify(COUNT);
+            event.notify(FULL);
+        }
+        event.finish();
+    }
+}
+
+/// Answers events until the application ends.
+#[never_panics]
+fn serve(tally: &mut Tally, event: &mut served::Event)
+    requires { event.old.wants ≡ 0 }
+{
+    while served::next(event) {
+        tally.answer(event);
+    }
+}
+
+fn main() -> u8 {
+    served::init();
+    served::object(b"Tally", b"int count; bool full; void add(int by); void clear()");
+    let mut event = served::start(b"qrc:/qt/qml/tally/Main.qml");
+    let mut tally = Tally { count: 0 };
+    serve(&mut tally, &mut event);
+    served::status()
+}
