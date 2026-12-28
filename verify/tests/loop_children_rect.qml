@@ -5,6 +5,7 @@ import QtQuick
 // loop.
 // expect: Binding loop: box.childrenRect -> label.height (childrenRect follows its children's geometry) -> box.height (anchors.fill) -> box.implicitHeight (its implicit size, as its size isn't set) -> box.childrenRect
 // expect: Binding loop: lead.width -> tail.x -> lead.width (a positioner places its children by their sizes)
+// qt: Item implicitHeight
 Item {
     Item {
         id: box

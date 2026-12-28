@@ -4,6 +4,8 @@ import QtQuick
 // calls: the root's height follows the panel's, which follows the root's.
 // expect: Binding loop: panel.height -> root.height -> root.total() -> root.inner() -> panel.height
 // expect: Binding loop: badge.width -> root.half() -> badge.width
+// qt: Rectangle height
+// qt: Rectangle width
 Item {
     id: root
 

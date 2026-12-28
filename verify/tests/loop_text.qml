@@ -3,6 +3,7 @@ import QtQuick
 // The root's width follows the label's implicit width, which follows its text, which reads the
 // box's width, which is the root's.
 // expect: Binding loop: box.width -> root.width -> label.implicitWidth -> label.text (a Text's size follows its text and font) -> box.width
+// qt: Nudged width
 Item {
     id: root
 

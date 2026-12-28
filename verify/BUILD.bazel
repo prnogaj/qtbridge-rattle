@@ -2,6 +2,7 @@
 
     bazel build //verify:qmllint_plugins   the folder to give qmllint: -P $PWD/bazel-bin/verify/qmllint
     bazel test //verify:verify_test        each check against the files in tests/
+    bazel test //verify:qt_test            the same files run in Qt: which loops it reports itself
 
 scripts/lint_qml.sh builds the plugin and lints all QML with it.
 """
@@ -58,4 +59,15 @@ sh_test(
         ":qmllint_plugins",
         "@qt6//:qmllint",
     ] + glob(["tests/*.qml"]),
+)
+
+sh_test(
+    name = "qt_test",
+    size = "small",
+    srcs = ["tests/qt_test.py"],
+    args = [
+        "$(rootpath @qt6//:qml)",
+        "$(rootpath tests/clean.qml)",
+    ],
+    data = ["@qt6//:qml"] + glob(["tests/*.qml"]),
 )

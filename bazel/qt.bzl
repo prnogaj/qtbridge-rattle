@@ -7,7 +7,8 @@ QT6_DIR=~/Qt/6.12.1/gcc_64, and else from PATH, which finds a distribution's Qt.
     @qt6//:qt_private  also QtCore's private headers, which the bridge's runtime uses
     @qt6//:rcc         the resource compiler
     @qt6//:qml_compiler  QtQmlCompiler, for qmllint plugins (//verify)
-    @qt6//:moc, @qt6//:qmllint  the meta-object compiler, and the QML linter
+    @qt6//:moc, @qt6//:qmllint, @qt6//:qml  the meta-object compiler, the QML linter, and the
+                       tool that runs a QML file
 """
 
 # Modules whose headers are included by their class names, as in <QQuickWindow>.
@@ -50,6 +51,7 @@ def _qt6_impl(rctx):
     rctx.symlink(libexecs + "/rcc", "rcc")
     rctx.symlink(libexecs + "/moc", "moc")
     rctx.symlink(bins + "/qmllint", "qmllint")
+    rctx.symlink(bins + "/qml", "qml")
 
     # A distribution's Qt is on the linker's paths already; an installed one needs them, and an rpath.
     system = libs in ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu"]
@@ -61,7 +63,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["rcc", "moc", "qmllint"])
+exports_files(["rcc", "moc", "qmllint", "qml"])
 
 cc_library(
     name = "qt",

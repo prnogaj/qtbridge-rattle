@@ -2,6 +2,7 @@ import QtQuick
 
 // Two bindings that read each other.
 // expect: Binding loop: a.width -> b.width -> a.width
+// qt: Rectangle width
 Item {
     Rectangle {
         id: a

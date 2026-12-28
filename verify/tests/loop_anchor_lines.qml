@@ -5,6 +5,9 @@ import QtQuick
 // expect: Binding loop: field.width -> label.width (anchors.left) -> field.width
 // expect: Binding loop: tag.implicitWidth -> tag.text (a Text's size follows its text and font) -> tag.x -> tag.width (anchors.centerIn) -> tag.implicitWidth (its implicit size, as its size isn't set)
 // expect: Binding loop: pad.anchors -> pad.anchors.leftMargin -> pad.width -> pad.x -> pad.anchors (anchor margins)
+// qt: QQuickAnchors leftMargin
+// qt: Rectangle width
+// qt: Text text
 Item {
     id: root
 
