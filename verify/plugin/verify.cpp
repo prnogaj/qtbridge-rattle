@@ -7,22 +7,30 @@
 //
 //   - a binding follows each property that its expression reads and each function it calls;
 //   - a function follows each property that its body reads and each function it calls;
-//   - an item whose width isn't set follows its implicit width, and so for height;
 //   - a Text's implicit and content sizes follow its text and font, and with a wrap mode, its width;
-//   - a Row, Column, Grid or Flow's implicit size follows its children's sizes;
+//   - a Row, Column, Grid or Flow's implicit size follows its children's sizes, and it places
+//     them: in a Row each child's x follows the widths of the children before it, in a Column
+//     each one's y their heights, and in a Grid or Flow both follow its implicit size;
 //   - a layout's implicit size follows its children's size hints: each one's Layout.preferredWidth,
 //     or by default its implicit width, and its Layout.minimumWidth and Layout.maximumWidth;
-//   - a layout sizes its children from its own size and from all their hints, which its implicit
-//     size follows, so a child's width follows the layout's width and implicit width;
-//   - anchors.fill makes an item's size follow its target's;
+//   - a layout places and sizes its children from its own size and from all their hints, which
+//     its implicit size follows, so a child's x and width follow the layout's width and implicit
+//     width;
+//   - anchors place an item where its targets' lines are, and size it when they set both its
+//     edges (fill, or two of left, right and horizontalCenter): its x follows a sibling target's x,
+//     and its width when the line is right or horizontalCenter, and the parent's width likewise;
+//     anchored by its right or centre alone, its x follows its own width; its margins count too;
+//   - an item whose width isn't set, by a binding, its anchors or a layout, follows its implicit
+//     width, and so for height;
+//   - childrenRect follows each child's x, y, width and height;
 //   - a group property, as `font`, follows each of its parts that is bound, as `font.pixelSize`.
 //
 // qmllint reports bindings, reads and calls in its own order, so each edge is checked as it is
 // added: the edge that closes a loop finds the rest of it already there. The loop is reported at a
-// binding in it; a loop of functions alone is recursion, not a binding loop. childrenRect,
-// delegates and other files' components aren't followed yet, so a loop through them goes
-// unreported; a loop that only a condition keeps from running is reported, as the source allows
-// it: `// qmllint disable Plugin.Verify.binding-loop` on the reported line silences it.
+// binding in it; a loop of functions alone is recursion, not a binding loop. Delegates and other
+// files' components aren't followed yet, so a loop through them goes unreported; a loop that only
+// a condition keeps from running is reported, as the source allows it:
+// `// qmllint disable Plugin.Verify.binding-loop` on the reported line silences it.
 
 #include <QtCore/QHash>
 #include <QtCore/QList>
@@ -33,6 +41,7 @@
 #include <QtQmlCompiler/qqmlsa.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -64,9 +73,12 @@ enum class Why {
     TextContent,
     Wrap,
     Children,
+    Places,
     LayoutHints,
     LayoutSizes,
-    Anchors
+    LayoutPlaces,
+    ChildrenRect,
+    Anchors // the edge names its anchor
 };
 
 const char *reason(Why why)
@@ -83,12 +95,18 @@ const char *reason(Why why)
         return "a wrapping Text's height follows its width";
     case Why::Children:
         return "a positioner's size follows its children";
+    case Why::Places:
+        return "a positioner places its children by their sizes";
     case Why::LayoutHints:
         return "a layout's implicit size follows its children's size hints";
     case Why::LayoutSizes:
         return "a layout sizes its children from its size and their hints";
+    case Why::LayoutPlaces:
+        return "a layout places its children by its size and their hints";
+    case Why::ChildrenRect:
+        return "childrenRect follows its children's geometry";
     case Why::Anchors:
-        return "anchors.fill";
+        return nullptr;
     }
     return nullptr;
 }
@@ -97,7 +115,57 @@ struct Edge {
     Node to;
     Why why;
     QQmlSA::SourceLocation location; // of the binding, when one made the edge
+    QString note;                    // the reason to show, if not the one of `why`
 };
+
+// The properties of an axis: x or y, and what places and sizes an item along it.
+struct Axis {
+    QString position, size, implicit;
+    QString start, end, center; // anchor lines
+    QString preferred, minimum, maximum; // Layout's hints
+    bool vertical;
+};
+
+const std::array<Axis, 2> &axes()
+{
+    static const std::array<Axis, 2> all = {{
+        {QStringLiteral("x"), QStringLiteral("width"), QStringLiteral("implicitWidth"),
+         QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("horizontalCenter"),
+         QStringLiteral("preferredWidth"), QStringLiteral("minimumWidth"), QStringLiteral("maximumWidth"),
+         false},
+        {QStringLiteral("y"), QStringLiteral("height"), QStringLiteral("implicitHeight"),
+         QStringLiteral("top"), QStringLiteral("bottom"), QStringLiteral("verticalCenter"),
+         QStringLiteral("preferredHeight"), QStringLiteral("minimumHeight"), QStringLiteral("maximumHeight"),
+         true},
+    }};
+    return all;
+}
+
+const QStringList &anchorLineNames()
+{
+    static const QStringList all = {QStringLiteral("fill"), QStringLiteral("centerIn"),
+                                    QStringLiteral("left"), QStringLiteral("right"),
+                                    QStringLiteral("horizontalCenter"), QStringLiteral("top"),
+                                    QStringLiteral("bottom"), QStringLiteral("verticalCenter"),
+                                    QStringLiteral("baseline")};
+    return all;
+}
+
+// Whether anchors place an item along the axis.
+bool placedByAnchors(const QSet<QString> &lines, const Axis &axis)
+{
+    return lines.contains(QStringLiteral("fill")) || lines.contains(QStringLiteral("centerIn"))
+           || lines.contains(axis.start) || lines.contains(axis.end) || lines.contains(axis.center)
+           || (axis.vertical && lines.contains(QStringLiteral("baseline")));
+}
+
+// Whether anchors set both of an item's edges along the axis, and so its size.
+bool sizedByAnchors(const QSet<QString> &lines, const Axis &axis)
+{
+    const int set = int(lines.contains(axis.start)) + int(lines.contains(axis.end))
+                    + int(lines.contains(axis.center));
+    return lines.contains(QStringLiteral("fill")) || set >= 2;
+}
 
 // A read of a property, or a call of a function, at its place in the source.
 struct Read {
@@ -120,8 +188,10 @@ public:
     {
         m_item = resolveType("QtQuick", "Item");
         m_text = resolveType("QtQuick", "Text");
-        for (const char *name : {"Row", "Column", "Grid", "Flow"})
-            m_positioners.append(resolveType("QtQuick", name));
+        m_row = resolveType("QtQuick", "Row");
+        m_column = resolveType("QtQuick", "Column");
+        m_flow = resolveType("QtQuick", "Flow");
+        m_positioners = {m_row, m_column, resolveType("QtQuick", "Grid"), m_flow};
         for (const char *name : {"RowLayout", "ColumnLayout", "GridLayout", "StackLayout"})
             m_layouts.append(resolveType("QtQuick.Layouts", name));
     }
@@ -175,14 +245,9 @@ public:
                         Node{element, property}, location};
         const QList<Read> reads = takePending(span);
 
-        if (property == QLatin1String("anchors.fill")) {
-            for (const Read &read : std::as_const(reads)) {
-                const QQmlSA::Element target = navigation(read);
-                if (target.isNull())
-                    continue;
-                addEdge({element, QStringLiteral("width")}, {target, QStringLiteral("width")}, Why::Anchors, location);
-                addEdge({element, QStringLiteral("height")}, {target, QStringLiteral("height")}, Why::Anchors, location);
-            }
+        const QString anchors = QStringLiteral("anchors.");
+        if (property.startsWith(anchors) && anchorLineNames().contains(property.mid(anchors.size()))) {
+            anchor(element, property.mid(anchors.size()), reads, location);
             return;
         }
 
@@ -217,6 +282,84 @@ private:
                 return true;
         }
         return false;
+    }
+
+    // The anchor lines that the object binds, as left and fill.
+    static QSet<QString> anchorLines(const QQmlSA::Element &element)
+    {
+        QSet<QString> lines;
+        const QQmlSA::Binding::Bindings bindings = element.ownPropertyBindings(QStringLiteral("anchors"));
+        for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+            if (it.value().bindingType() != QQmlSA::BindingType::GroupProperty)
+                continue;
+            const QQmlSA::Element group = it.value().groupType();
+            for (const QString &line : anchorLineNames()) {
+                if (group.hasOwnPropertyBindings(line))
+                    lines.insert(line);
+            }
+        }
+        return lines;
+    }
+
+    // Makes what the anchor `line` sets of the object follow its target: for fill and centerIn
+    // the object that the binding reads, and for a line the object whose line it reads.
+    void anchor(const QQmlSA::Element &element, const QString &line, const QList<Read> &reads,
+                const QQmlSA::SourceLocation &location)
+    {
+        const QString note = QStringLiteral("anchors.") + line;
+        const QSet<QString> lines = anchorLines(element);
+        const QQmlSA::Element parent = element.parentScope();
+        const bool fill = line == QLatin1String("fill");
+        const bool whole = fill || line == QLatin1String("centerIn");
+        const QString baseline = QStringLiteral("baseline");
+        const QString baselineOffset = QStringLiteral("baselineOffset");
+        const auto follows = [&](const QString &property, const QQmlSA::Element &object, const QString &of) {
+            addEdge({element, property}, {object, of}, Why::Anchors, location, note);
+        };
+        for (const Axis &axis : axes()) {
+            const bool own = whole || line == axis.start || line == axis.end || line == axis.center
+                             || (axis.vertical && line == baseline);
+            if (!own)
+                continue;
+            for (const Read &read : reads) {
+                const QQmlSA::Element navigated = navigation(read);
+                QQmlSA::Element target;
+                QString targetLine;
+                if (whole) {
+                    target = navigated;
+                } else if (navigated.isNull() && anchorLineNames().contains(read.node.property)) {
+                    target = read.node.element;
+                    targetLine = read.node.property;
+                }
+                if (target.isNull())
+                    continue;
+                // Where the target is, in the coordinates of the object's parent: a sibling's
+                // place counts, the parent's doesn't.
+                const bool sibling = target != parent;
+                if (whole) {
+                    if (sibling)
+                        follows(axis.position, target, axis.position);
+                    follows(fill ? axis.size : axis.position, target, axis.size);
+                    continue;
+                }
+                QStringList at;
+                if (sibling)
+                    at.append(axis.position);
+                if (targetLine == axis.end || targetLine == axis.center)
+                    at.append(axis.size);
+                else if (targetLine == baseline)
+                    at.append(baselineOffset);
+                for (const QString &property : std::as_const(at)) {
+                    follows(axis.position, target, property);
+                    if (line != baseline && sizedByAnchors(lines, axis))
+                        follows(axis.size, target, property);
+                }
+            }
+            // Anchored by its centre, right or baseline alone, it is placed by its own size.
+            if (line == QLatin1String("centerIn") || (!whole && line != axis.start && !lines.contains(axis.start)
+                                                      && !sizedByAnchors(lines, axis)))
+                follows(axis.position, element, line == baseline ? baselineOffset : axis.size);
+        }
     }
 
     // Gives the read to the binding or function it is in, or keeps it for one still to come.
@@ -289,12 +432,19 @@ private:
             return;
         const QQmlSA::Element parent = element.parentScope();
         const bool sizedByLayout = !parent.isNull() && inheritsAny(parent, m_layouts);
-        // The file's root is sized by whoever uses the file.
-        if (element != m_root && !sizedByLayout && !element.hasOwnPropertyBindings(QStringLiteral("anchors"))) {
-            if (!element.hasOwnPropertyBindings(QStringLiteral("width")))
-                addEdge({element, QStringLiteral("width")}, {element, QStringLiteral("implicitWidth")}, Why::ImplicitSize);
-            if (!element.hasOwnPropertyBindings(QStringLiteral("height")))
-                addEdge({element, QStringLiteral("height")}, {element, QStringLiteral("implicitHeight")}, Why::ImplicitSize);
+        const QSet<QString> lines = anchorLines(element);
+        const QString anchors = QStringLiteral("anchors");
+        const QString margins = QStringLiteral("anchor margins");
+        for (const Axis &axis : axes()) {
+            // The file's root is sized by whoever uses the file.
+            if (element != m_root && !sizedByLayout && !sizedByAnchors(lines, axis)
+                && !element.hasOwnPropertyBindings(axis.size))
+                addEdge({element, axis.size}, {element, axis.implicit}, Why::ImplicitSize);
+            // What its anchors set follows their margins, which the group `anchors` follows.
+            if (placedByAnchors(lines, axis))
+                addEdge({element, axis.position}, {element, anchors}, Why::Anchors, QQmlSA::SourceLocation(), margins);
+            if (sizedByAnchors(lines, axis))
+                addEdge({element, axis.size}, {element, anchors}, Why::Anchors, QQmlSA::SourceLocation(), margins);
         }
         if (!m_text.isNull() && element.inherits(m_text)) {
             const QStringList sizes = {QStringLiteral("implicitWidth"), QStringLiteral("implicitHeight"),
@@ -315,26 +465,44 @@ private:
     void learnChild(const QQmlSA::Element &parent, const QQmlSA::Element &child)
     {
         learn(child);
-        if (m_item.isNull() || !child.inherits(m_item))
+        if (m_item.isNull() || !child.inherits(m_item) || !parent.inherits(m_item))
             return;
+        for (const Axis &axis : axes()) {
+            addEdge({parent, QStringLiteral("childrenRect")}, {child, axis.position}, Why::ChildrenRect);
+            addEdge({parent, QStringLiteral("childrenRect")}, {child, axis.size}, Why::ChildrenRect);
+        }
         if (inheritsAny(parent, m_positioners)) {
-            addEdge({parent, QStringLiteral("implicitWidth")}, {child, QStringLiteral("width")}, Why::Children);
-            addEdge({parent, QStringLiteral("implicitHeight")}, {child, QStringLiteral("height")}, Why::Children);
+            for (const Axis &axis : axes())
+                addEdge({parent, axis.implicit}, {child, axis.size}, Why::Children);
+            // A Row places each child after the ones before it in the source, a Column below them.
+            const bool row = !m_row.isNull() && parent.inherits(m_row);
+            const bool column = !m_column.isNull() && parent.inherits(m_column);
+            if (row || column) {
+                const Axis &axis = axes()[row ? 0 : 1];
+                const quint32 offset = child.sourceLocation().offset();
+                QList<QQmlSA::Element> &siblings = m_positioned[parent];
+                for (const QQmlSA::Element &sibling : std::as_const(siblings)) {
+                    if (sibling.sourceLocation().offset() < offset)
+                        addEdge({child, axis.position}, {sibling, axis.size}, Why::Places);
+                    else
+                        addEdge({sibling, axis.position}, {child, axis.size}, Why::Places);
+                }
+                siblings.append(child);
+                return;
+            }
+            // A Grid or a Flow places each child by all their sizes, and a Flow by its width too.
+            const bool flow = !m_flow.isNull() && parent.inherits(m_flow);
+            for (const Axis &axis : axes()) {
+                addEdge({child, axis.position}, {parent, axis.implicit}, Why::Places);
+                if (flow)
+                    addEdge({child, axis.position}, {parent, QStringLiteral("width")}, Why::Places);
+            }
             return;
         }
         if (!inheritsAny(parent, m_layouts))
             return;
-        struct Axis {
-            QString size, implicit, preferred, minimum, maximum;
-        };
-        const Axis axes[] = {
-            {QStringLiteral("width"), QStringLiteral("implicitWidth"), QStringLiteral("preferredWidth"),
-             QStringLiteral("minimumWidth"), QStringLiteral("maximumWidth")},
-            {QStringLiteral("height"), QStringLiteral("implicitHeight"), QStringLiteral("preferredHeight"),
-             QStringLiteral("minimumHeight"), QStringLiteral("maximumHeight")},
-        };
         const QString layout = QStringLiteral("Layout");
-        for (const Axis &axis : axes) {
+        for (const Axis &axis : axes()) {
             // A child's preferred size is its Layout.preferredWidth, or by default its implicit width.
             if (!bindsAttached(child, layout, axis.preferred))
                 addEdge({parent, axis.implicit}, {child, axis.implicit}, Why::LayoutHints);
@@ -342,18 +510,21 @@ private:
                 addEdge({parent, axis.implicit}, {child, layout + QLatin1Char('.') + hint}, Why::LayoutHints);
             addEdge({child, axis.size}, {parent, axis.size}, Why::LayoutSizes);
             addEdge({child, axis.size}, {parent, axis.implicit}, Why::LayoutSizes);
+            addEdge({child, axis.position}, {parent, axis.size}, Why::LayoutPlaces);
+            addEdge({child, axis.position}, {parent, axis.implicit}, Why::LayoutPlaces);
         }
     }
 
     // Adds the edge from `from`, which follows `to`, and reports the loop that it closes.
-    void addEdge(const Node &from, const Node &to, Why why, QQmlSA::SourceLocation location = QQmlSA::SourceLocation())
+    void addEdge(const Node &from, const Node &to, Why why,
+                 QQmlSA::SourceLocation location = QQmlSA::SourceLocation(), const QString &note = QString())
     {
         QList<Edge> &edges = m_follows[from];
         for (const Edge &edge : std::as_const(edges)) {
             if (edge.to == to)
                 return;
         }
-        const Edge added{to, why, location};
+        const Edge added{to, why, location, note};
         edges.append(added);
         QList<Edge> path{added};
         QSet<Node> seen;
@@ -394,13 +565,19 @@ private:
     {
         struct Step {
             QString name;
-            Why why; // of the edge that reaches this node
+            QString reason; // of the edge that reaches this node
         };
-        QList<Step> steps{{name(start), cycle.last().why}};
+        const auto reasonOf = [](const Edge &edge) {
+            if (!edge.note.isEmpty())
+                return edge.note;
+            const char *text = reason(edge.why);
+            return text ? QString::fromLatin1(text) : QString();
+        };
+        QList<Step> steps{{name(start), reasonOf(cycle.last())}};
         QQmlSA::SourceLocation location;
         for (qsizetype i = 0; i < cycle.size(); ++i) {
             if (i + 1 < cycle.size())
-                steps.append({name(cycle[i].to), cycle[i].why});
+                steps.append({name(cycle[i].to), reasonOf(cycle[i])});
             const QQmlSA::SourceLocation at = cycle[i].location;
             if (at.isValid() && (!location.isValid() || at.offset() < location.offset()))
                 location = at;
@@ -427,8 +604,8 @@ private:
         QString text = steps.first().name;
         for (qsizetype i = 1; i < steps.size(); ++i) {
             text += QStringLiteral(" -> ") + steps[i].name;
-            if (const char *why = reason(steps[i].why))
-                text += QStringLiteral(" (%1)").arg(QLatin1String(why));
+            if (!steps[i].reason.isEmpty())
+                text += QStringLiteral(" (%1)").arg(steps[i].reason);
         }
         if (!location.isValid())
             location = start.element.sourceLocation();
@@ -439,7 +616,11 @@ private:
     QString m_file;
     QQmlSA::Element m_item;
     QQmlSA::Element m_text;
+    QQmlSA::Element m_row;
+    QQmlSA::Element m_column;
+    QQmlSA::Element m_flow;
     QList<QQmlSA::Element> m_positioners;
+    QHash<QQmlSA::Element, QList<QQmlSA::Element>> m_positioned; // a Row's or Column's children
     QList<QQmlSA::Element> m_layouts;
     QHash<Node, QList<Edge>> m_follows;
     QSet<QQmlSA::Element> m_learnt;

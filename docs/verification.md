@@ -33,13 +33,21 @@ Read each arrow as "follows". An arrow without a reason is a binding or a functi
 |---|---|---|
 | a binding | each property its expression reads, through ids and `parent`, and each function of the file it calls | none |
 | a function | each property its body reads, and each function it calls | none |
-| an item's `width`, when nothing sets it (no binding, anchors or layout; not the file's root) | its `implicitWidth`; `height` likewise | its implicit size, as its size isn't set |
+| an item's `width`, when nothing sets it (no binding, no anchors that set both its edges, no layout; not the file's root) | its `implicitWidth`; `height` likewise | its implicit size, as its size isn't set |
 | a Text's implicit, content and painted sizes, `lineCount`, `truncated` | its `text` and `font` | a Text's size follows its text and font |
 | a Text's implicit, content and painted heights, `lineCount`, `truncated`, when it has a `wrapMode` | its `width` | a wrapping Text's height follows its width |
 | a Row, Column, Grid or Flow's implicit size | its children's sizes | a positioner's size follows its children |
+| a positioner's child's `x` in a Row, `y` in a Column | the widths (heights) of the children before it in the source | a positioner places its children by their sizes |
+| a positioner's child's `x` and `y` in a Grid or Flow | the positioner's implicit size, and a Flow's width | a positioner places its children by their sizes |
 | a layout's implicit width (RowLayout, ColumnLayout, GridLayout, StackLayout) | each child's `Layout.preferredWidth`, or without one its `implicitWidth`, and its `Layout.minimumWidth` and `Layout.maximumWidth`; heights likewise | a layout's implicit size follows its children's size hints |
 | a layout's child's `width` | the layout's `width`, and its implicit width, which follows all the children's hints: a filling child gets the room its siblings leave, and in a layout too small for them all, each child shrinks | a layout sizes its children from its size and their hints |
-| an item's size, with `anchors.fill` | its target's size | anchors.fill |
+| a layout's child's `x` | the same as its width | a layout places its children by its size and their hints |
+| an item's `x`, with a horizontal anchor (`anchors.left: other.right`) | where the target's line is: a sibling's `x`, and its `width` for `right` and `horizontalCenter`; the parent's `width` for those | the anchor, as `anchors.left` |
+| an item's `width`, when anchors set both its edges (`fill`, or two of `left`, `right` and `horizontalCenter`) | where those lines are, as for `x`; with `fill`, the target's `width` | the anchor |
+| an item's `x`, anchored by `right`, `horizontalCenter` or `centerIn` alone | its own `width` | the anchor |
+| an item's `x` and `width`, when anchors set them | its margins, through the group `anchors` | anchor margins |
+| an item's `y` and `height` | likewise, with `top`, `bottom`, `verticalCenter`, and `baseline`, which follows `baselineOffset` | the anchor |
+| an item's `childrenRect` | each child's `x`, `y`, `width` and `height` | childrenRect follows its children's geometry |
 | a group, as `font` | each part bound in the file, as `font.pixelSize` | none |
 
 The loop is reported once, starting at the node whose name sorts first, at its first binding. Nodes are named by id, or as `Type@line`. Functions that only call each other are recursion, not a binding loop, and aren't reported.
@@ -51,8 +59,8 @@ A loop that only a condition keeps from running is still reported, as the source
 These parts of the graph are missing, so a loop through them goes unreported:
 
 - functions that aren't an object's own, as those of JS imports or held in `var` properties;
-- `childrenRect`, delegates and their views, `Loader`s, and other files' components;
-- anchors other than `fill`. Any anchor stops an item's size from following its implicit size, as if it set the size.
+- delegates and their views, `Loader`s, and other files' components;
+- a Row or Column's spacing, padding and layout direction: right to left, a child's place follows the children after it.
 
 ## Using it elsewhere
 

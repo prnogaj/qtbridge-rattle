@@ -94,4 +94,43 @@ Item {
             onClicked: root.grow()
         }
     }
+    // A Row's first child may read its own place, which follows no sibling.
+    Row {
+        y: 200
+
+        Text {
+            text: "at " + x
+        }
+        Rectangle {
+            width: 10
+            height: 10
+        }
+    }
+    // Anchored top and bottom, an item still takes its implicit width, and its height follows
+    // the parent's, which is set.
+    Text {
+        id: side
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        text: "height " + side.height
+    }
+    // Anchored by its left, its place doesn't follow its own width.
+    Rectangle {
+        id: tab
+        anchors.left: parent.left
+        width: tab.x + 10
+        height: 10
+    }
+    // An item may size to its children when they don't follow it.
+    Item {
+        id: holder
+        implicitWidth: childrenRect.width
+        implicitHeight: childrenRect.height
+
+        Rectangle {
+            x: 4
+            width: 20
+            height: 20
+        }
+    }
 }

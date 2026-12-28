@@ -63,7 +63,7 @@ rattle_qt_app(name = "hello")   # src/main.rt, with qml/ built into the program
 | [demos/life](demos/life) | Conway's Game of Life: properties, a writable property, signals, methods with arguments, and a list model with a row per cell. |
 | [demos/tracer](demos/tracer) | A viewer for the verified ray tracer in Rattle's examples: rendering on a thread of its own, notifications from that thread, pictures served to QML, and a gadget for each finished render. |
 | [qt/tests/counter](qt/tests/counter) | Every section of `qobject!`, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML. |
-| [verify](verify) | Verify, a qmllint plugin that finds binding loops in QML before it runs, including those through implicit sizes, text, positioners, layouts and JS functions. |
+| [verify](verify) | Verify, a qmllint plugin that finds binding loops in QML before it runs, including those through implicit sizes, text, anchors, positioners, layouts, `childrenRect` and JS functions. |
 
 ## Quick start
 
