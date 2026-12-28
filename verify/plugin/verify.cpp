@@ -2,22 +2,27 @@
 //
 // Plugin.Verify.binding-loop: properties that depend on each other in a loop. Qt reports a binding
 // loop only when one runs; this finds the loop in the source, including the parts that Qt Quick
-// adds itself. Each property of an object of the file is a node, and an edge says that one
-// property's value follows another's:
+// adds itself. Each property of an object of the file is a node, and so is each of its JS
+// functions. An edge says that one node's value follows another's:
 //
-//   - a binding follows each property that its expression reads;
+//   - a binding follows each property that its expression reads and each function it calls;
+//   - a function follows each property that its body reads and each function it calls;
 //   - an item whose width isn't set follows its implicit width, and so for height;
 //   - a Text's implicit and content sizes follow its text and font, and with a wrap mode, its width;
 //   - a Row, Column, Grid or Flow's implicit size follows its children's sizes;
+//   - a layout's implicit size follows its children's size hints: each one's Layout.preferredWidth,
+//     or by default its implicit width, and its Layout.minimumWidth and Layout.maximumWidth;
+//   - a layout sizes its children from its own size and from all their hints, which its implicit
+//     size follows, so a child's width follows the layout's width and implicit width;
 //   - anchors.fill makes an item's size follow its target's;
 //   - a group property, as `font`, follows each of its parts that is bound, as `font.pixelSize`.
 //
-// qmllint reports bindings and reads in its own order, so each edge is checked as it is added:
-// the edge that closes a loop finds the rest of it already there. The loop is reported at a
-// binding in it. Calls of JS functions, layouts (QtQuick.Layouts) and delegates aren't followed
-// yet, so a loop through them goes unreported; a loop that only a condition keeps from running
-// is reported, as the source allows it: `// qmllint disable Plugin.Verify.binding-loop` on the
-// reported line silences it.
+// qmllint reports bindings, reads and calls in its own order, so each edge is checked as it is
+// added: the edge that closes a loop finds the rest of it already there. The loop is reported at a
+// binding in it; a loop of functions alone is recursion, not a binding loop. childrenRect,
+// delegates and other files' components aren't followed yet, so a loop through them goes
+// unreported; a loop that only a condition keeps from running is reported, as the source allows
+// it: `// qmllint disable Plugin.Verify.binding-loop` on the reported line silences it.
 
 #include <QtCore/QHash>
 #include <QtCore/QList>
@@ -52,7 +57,17 @@ struct Node {
 };
 
 // Why one property follows another. Each but Binding is named in a report.
-enum class Why { Binding, Group, ImplicitSize, TextContent, Wrap, Children, Anchors };
+enum class Why {
+    Binding,
+    Group,
+    ImplicitSize,
+    TextContent,
+    Wrap,
+    Children,
+    LayoutHints,
+    LayoutSizes,
+    Anchors
+};
 
 const char *reason(Why why)
 {
@@ -68,6 +83,10 @@ const char *reason(Why why)
         return "a wrapping Text's height follows its width";
     case Why::Children:
         return "a positioner's size follows its children";
+    case Why::LayoutHints:
+        return "a layout's implicit size follows its children's size hints";
+    case Why::LayoutSizes:
+        return "a layout sizes its children from its size and their hints";
     case Why::Anchors:
         return "anchors.fill";
     }
@@ -80,18 +99,18 @@ struct Edge {
     QQmlSA::SourceLocation location; // of the binding, when one made the edge
 };
 
-// A read of a property, at its place in the source.
+// A read of a property, or a call of a function, at its place in the source.
 struct Read {
     quint32 offset;
     Node node;
 };
 
-// A binding's expression, once its edges have been added.
+// A binding's expression or a function's body, which follows what is read inside it.
 struct Span {
     quint32 offset;
     quint32 end;
     Node target;
-    QQmlSA::SourceLocation location;
+    QQmlSA::SourceLocation location; // of the binding; none for a function
 };
 
 class Loops final : public QQmlSA::PropertyPass {
@@ -107,21 +126,29 @@ public:
             m_layouts.append(resolveType("QtQuick.Layouts", name));
     }
 
-    void onRead(const QQmlSA::Element &element, const QString &property, const QQmlSA::Element &,
-                QQmlSA::SourceLocation location) override
+    void onRead(const QQmlSA::Element &element, const QString &property,
+                const QQmlSA::Element &readScope, QQmlSA::SourceLocation location) override
     {
         if (!isInstance(element))
             return;
         learn(element);
-        const Read read{location.offset(), Node{element, property}};
-        // A read that comes after its binding was handled joins it at once.
-        for (const Span &span : std::as_const(m_spans)) {
-            if (read.offset >= span.offset && read.offset < span.end) {
-                follow(span, read);
-                return;
-            }
-        }
-        m_pending.append(read);
+        if (isInstance(readScope))
+            learn(readScope);
+        route({location.offset(), Node{element, property}});
+    }
+
+    // A call of a function of the file is a read of it, as the function follows what it reads.
+    void onCall(const QQmlSA::Element &element, const QString &method,
+                const QQmlSA::Element &readScope, QQmlSA::SourceLocation location) override
+    {
+        if (!isInstance(element))
+            return;
+        learn(element);
+        if (isInstance(readScope))
+            learn(readScope);
+        const Node function{element, method + QStringLiteral("()")};
+        if (m_functions.contains(function))
+            route({location.offset(), function});
     }
 
     void onBinding(const QQmlSA::Element &element, const QString &property,
@@ -146,12 +173,7 @@ public:
         const QQmlSA::SourceLocation location = binding.sourceLocation();
         const Span span{location.offset(), location.offset() + location.length(),
                         Node{element, property}, location};
-        QList<Read> reads;
-        for (qsizetype i = m_pending.size() - 1; i >= 0; --i) {
-            if (m_pending[i].offset >= span.offset && m_pending[i].offset < span.end)
-                reads.append(m_pending.takeAt(i));
-        }
-        std::reverse(reads.begin(), reads.end());
+        const QList<Read> reads = takePending(span);
 
         if (property == QLatin1String("anchors.fill")) {
             for (const Read &read : std::as_const(reads)) {
@@ -167,9 +189,7 @@ public:
         const qsizetype dot = property.indexOf(QLatin1Char('.'));
         if (dot > 0)
             addEdge({element, property.left(dot)}, span.target, Why::Group, location);
-        m_spans.append(span);
-        for (const Read &read : std::as_const(reads))
-            follow(span, read);
+        addSpan(span, reads);
     }
 
 private:
@@ -186,9 +206,54 @@ private:
         });
     }
 
+    // Whether the object binds a property of an attached object, as Layout.preferredWidth.
+    static bool bindsAttached(const QQmlSA::Element &element, const QString &attached,
+                              const QString &property)
+    {
+        const QQmlSA::Binding::Bindings bindings = element.ownPropertyBindings(attached);
+        for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+            if (it.value().bindingType() == QQmlSA::BindingType::AttachedProperty
+                && it.value().attachedType().hasOwnPropertyBindings(property))
+                return true;
+        }
+        return false;
+    }
+
+    // Gives the read to the binding or function it is in, or keeps it for one still to come.
+    void route(const Read &read)
+    {
+        for (const Span &span : std::as_const(m_spans)) {
+            if (read.offset >= span.offset && read.offset < span.end) {
+                follow(span, read);
+                return;
+            }
+        }
+        m_pending.append(read);
+    }
+
+    QList<Read> takePending(const Span &span)
+    {
+        QList<Read> reads;
+        for (qsizetype i = m_pending.size() - 1; i >= 0; --i) {
+            if (m_pending[i].offset >= span.offset && m_pending[i].offset < span.end)
+                reads.append(m_pending.takeAt(i));
+        }
+        std::reverse(reads.begin(), reads.end());
+        return reads;
+    }
+
+    void addSpan(const Span &span, const QList<Read> &reads)
+    {
+        m_spans.append(span);
+        for (const Read &read : reads)
+            follow(span, read);
+    }
+
     // The object that a read reaches, if it reads `parent` or an id rather than a value.
     QQmlSA::Element navigation(const Read &read)
     {
+        if (m_functions.contains(read.node))
+            return QQmlSA::Element();
         if (read.node.property == QLatin1String("parent"))
             return read.node.element.parentScope();
         const QQmlSA::Element byId = resolveIdToElement(read.node.property, read.node.element);
@@ -208,6 +273,18 @@ private:
         if (m_learnt.contains(element))
             return;
         m_learnt.insert(element);
+        // Each of its functions follows what its body reads and calls.
+        const QQmlSA::Method::Methods methods = element.ownMethods();
+        for (auto it = methods.begin(); it != methods.end(); ++it) {
+            const QQmlSA::SourceLocation body = it.value().sourceLocation();
+            if (it.value().methodType() != QQmlSA::MethodType::Method || !body.isValid())
+                continue;
+            const Node function{element, it.key() + QStringLiteral("()")};
+            m_functions.insert(function);
+            const Span span{body.offset(), body.offset() + body.length(), function,
+                            QQmlSA::SourceLocation()};
+            addSpan(span, takePending(span));
+        }
         if (m_item.isNull() || !element.inherits(m_item))
             return;
         const QQmlSA::Element parent = element.parentScope();
@@ -238,10 +315,34 @@ private:
     void learnChild(const QQmlSA::Element &parent, const QQmlSA::Element &child)
     {
         learn(child);
-        if (!inheritsAny(parent, m_positioners))
+        if (m_item.isNull() || !child.inherits(m_item))
             return;
-        addEdge({parent, QStringLiteral("implicitWidth")}, {child, QStringLiteral("width")}, Why::Children);
-        addEdge({parent, QStringLiteral("implicitHeight")}, {child, QStringLiteral("height")}, Why::Children);
+        if (inheritsAny(parent, m_positioners)) {
+            addEdge({parent, QStringLiteral("implicitWidth")}, {child, QStringLiteral("width")}, Why::Children);
+            addEdge({parent, QStringLiteral("implicitHeight")}, {child, QStringLiteral("height")}, Why::Children);
+            return;
+        }
+        if (!inheritsAny(parent, m_layouts))
+            return;
+        struct Axis {
+            QString size, implicit, preferred, minimum, maximum;
+        };
+        const Axis axes[] = {
+            {QStringLiteral("width"), QStringLiteral("implicitWidth"), QStringLiteral("preferredWidth"),
+             QStringLiteral("minimumWidth"), QStringLiteral("maximumWidth")},
+            {QStringLiteral("height"), QStringLiteral("implicitHeight"), QStringLiteral("preferredHeight"),
+             QStringLiteral("minimumHeight"), QStringLiteral("maximumHeight")},
+        };
+        const QString layout = QStringLiteral("Layout");
+        for (const Axis &axis : axes) {
+            // A child's preferred size is its Layout.preferredWidth, or by default its implicit width.
+            if (!bindsAttached(child, layout, axis.preferred))
+                addEdge({parent, axis.implicit}, {child, axis.implicit}, Why::LayoutHints);
+            for (const QString &hint : {axis.preferred, axis.minimum, axis.maximum})
+                addEdge({parent, axis.implicit}, {child, layout + QLatin1Char('.') + hint}, Why::LayoutHints);
+            addEdge({child, axis.size}, {parent, axis.size}, Why::LayoutSizes);
+            addEdge({child, axis.size}, {parent, axis.implicit}, Why::LayoutSizes);
+        }
     }
 
     // Adds the edge from `from`, which follows `to`, and reports the loop that it closes.
@@ -304,6 +405,13 @@ private:
             if (at.isValid() && (!location.isValid() || at.offset() < location.offset()))
                 location = at;
         }
+        // Functions that call each other alone are recursion: a loop needs a property.
+        const bool hasProperty = !m_functions.contains(start)
+                                 || std::any_of(cycle.begin(), cycle.end(), [&](const Edge &edge) {
+                                        return !m_functions.contains(edge.to);
+                                    });
+        if (!hasProperty)
+            return;
         QStringList names;
         for (const Step &step : std::as_const(steps))
             names.append(step.name);
@@ -335,6 +443,7 @@ private:
     QList<QQmlSA::Element> m_layouts;
     QHash<Node, QList<Edge>> m_follows;
     QSet<QQmlSA::Element> m_learnt;
+    QSet<Node> m_functions;
     QList<Read> m_pending;
     QList<Span> m_spans;
     QSet<QString> m_reported;

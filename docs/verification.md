@@ -27,19 +27,22 @@ Item {
 Binding loop: box.width -> root.width -> label.implicitWidth -> label.text (a Text's size follows its text and font) -> box.width [Plugin.Verify.binding-loop]
 ```
 
-Read each arrow as "follows". An arrow without a reason is a binding that reads the next property; a reason in brackets names what Qt Quick does. Each property of an object in the file is a node. Its value follows:
+Read each arrow as "follows". An arrow without a reason is a binding or a function that reads the next property or calls the next function; a reason in brackets names what Qt Quick does. Each property of an object in the file is a node, and so is each of its JS functions, named with brackets as `root.total()`. A node follows:
 
 | Of | It follows | Reason shown |
 |---|---|---|
-| a binding | each property its expression reads, through ids and `parent` | none |
+| a binding | each property its expression reads, through ids and `parent`, and each function of the file it calls | none |
+| a function | each property its body reads, and each function it calls | none |
 | an item's `width`, when nothing sets it (no binding, anchors or layout; not the file's root) | its `implicitWidth`; `height` likewise | its implicit size, as its size isn't set |
 | a Text's implicit, content and painted sizes, `lineCount`, `truncated` | its `text` and `font` | a Text's size follows its text and font |
 | a Text's implicit, content and painted heights, `lineCount`, `truncated`, when it has a `wrapMode` | its `width` | a wrapping Text's height follows its width |
 | a Row, Column, Grid or Flow's implicit size | its children's sizes | a positioner's size follows its children |
+| a layout's implicit width (RowLayout, ColumnLayout, GridLayout, StackLayout) | each child's `Layout.preferredWidth`, or without one its `implicitWidth`, and its `Layout.minimumWidth` and `Layout.maximumWidth`; heights likewise | a layout's implicit size follows its children's size hints |
+| a layout's child's `width` | the layout's `width`, and its implicit width, which follows all the children's hints: a filling child gets the room its siblings leave, and in a layout too small for them all, each child shrinks | a layout sizes its children from its size and their hints |
 | an item's size, with `anchors.fill` | its target's size | anchors.fill |
 | a group, as `font` | each part bound in the file, as `font.pixelSize` | none |
 
-The loop is reported once, starting at the node whose name sorts first, at its first binding. Nodes are named by id, or as `Type@line`.
+The loop is reported once, starting at the node whose name sorts first, at its first binding. Nodes are named by id, or as `Type@line`. Functions that only call each other are recursion, not a binding loop, and aren't reported.
 
 A loop that only a condition keeps from running is still reported, as the source allows it. When it is meant, put `// qmllint disable Plugin.Verify.binding-loop` on the reported line, with the reason.
 
@@ -47,8 +50,7 @@ A loop that only a condition keeps from running is still reported, as the source
 
 These parts of the graph are missing, so a loop through them goes unreported:
 
-- calls of JS functions, and reads inside them;
-- layouts (`QtQuick.Layouts`): a layout's implicit size from its children's `Layout.*` and implicit sizes;
+- functions that aren't an object's own, as those of JS imports or held in `var` properties;
 - `childrenRect`, delegates and their views, `Loader`s, and other files' components;
 - anchors other than `fill`. Any anchor stops an item's size from following its implicit size, as if it set the size.
 
