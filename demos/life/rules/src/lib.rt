@@ -2,8 +2,13 @@
 //!
 //! The rules follow `tests/first_programs/game_of_life` in Rattle's repository, with a board of
 //! any size, edges that wrap or not, and each cell's age and trail for a view to color.
+//!
+//! The rule, in rule.rt, is proved: each cell of the next generation is what B3/S23 gives it,
+//! as specs/Lib.antt states. The rest is Rust dialect, proved safe but nothing more.
 
 #![dialect(Rust)]
+
+mod rule;
 
 /// How many generations a dead cell's trail lasts.
 const TRAIL: u8 = 12;
@@ -127,56 +132,24 @@ impl World {
         true
     }
 
-    /// Counts live neighbors, wrapping around the edges when `wrap` is on.
-    fn live_neighbors(&self, row: usize, col: usize) -> u8 {
-        let mut count = 0;
-        for dr in -1..=1 {
-            for dc in -1..=1 {
-                if dr == 0 && dc == 0 {
-                    continue;
-                }
-                let mut r = row as i64 + dr;
-                let mut c = col as i64 + dc;
-                if self.wrap {
-                    r = r.rem_euclid(self.rows as i64);
-                    c = c.rem_euclid(self.columns as i64);
-                } else if r < 0 || c < 0 || r >= self.rows as i64 || c >= self.columns as i64 {
-                    continue;
-                }
-                if self.alive[r as usize * self.columns + c as usize] {
-                    count += 1;
-                }
-            }
-        }
-        count
-    }
-
     fn count_population(&self) -> i64 {
         self.alive.iter().filter(|&&alive| alive).count() as i64
     }
 
     pub fn step(&mut self) -> Event {
-        let mut next = vec![false; self.len()];
+        // The rule itself is proved: rule.rt.
+        let next = rule::next_generation(&self.alive, self.columns, self.rows, self.wrap);
         let mut births = 0;
         let mut deaths = 0;
-        for r in 0..self.rows {
-            for c in 0..self.columns {
-                let i = r * self.columns + c;
-                let was = self.alive[i];
-                let is = matches!((was, self.live_neighbors(r, c)), (true, 2) | (_, 3));
-                next[i] = is;
-                if is && !was {
-                    births += 1;
-                }
-                if was && !is {
-                    deaths += 1;
-                }
-            }
-        }
-
         for i in 0..next.len() {
             let was = self.alive[i];
             let is = next[i];
+            if is && !was {
+                births += 1;
+            }
+            if was && !is {
+                deaths += 1;
+            }
             self.age[i] = if !is {
                 0
             } else if !was {

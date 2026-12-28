@@ -1,0 +1,59 @@
+-- What src/rule.rt promises: Conway's Game of Life, B3/S23, on a board of `columns` by `rows`
+-- cells, listed by rows from the top left. With `wrap`, the board is a torus: the row above the
+-- first is the last, and the column left of the first is the last. Without it, cells past an edge
+-- are dead.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, eqb, false, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌||◌, ◌≡◌
+from native.List use get_elem?, get_or, length
+
+-- A cell lives in the next generation if it has 3 live neighbors, or if it is alive and has 2.
+abbrev pub lives : Bool → ℕ → Bool
+lives was n = eqb n 3 || (was && eqb n 2)
+
+-- The coordinate before `k` on an axis of `n` cells: past the edge, the last one, or none.
+abbrev pub before : Bool → ℕ → ℕ → Option ℕ
+before wrap n k = cond (eqb k 0) (cond wrap (Some (n - 1)) None) (Some (k - 1))
+
+-- The coordinate after `k` on an axis of `n` cells: past the edge, the first one, or none.
+abbrev pub after : Bool → ℕ → ℕ → Option ℕ
+after wrap n k = cond (eqb (k + 1) n) (cond wrap (Some 0) None) (Some (k + 1))
+
+-- A coordinate that is on an axis of `n` cells, if there is one.
+abbrev pub Within : ℕ → Option ℕ → Type 0
+Within n (Some k) = k < n
+Within n None = ⊤
+
+-- Whether the cell at index `i` is alive.
+abbrev pub cell : List Bool → ℕ → Bool
+cell cells i = get_or cells i false
+
+-- 1 for a live cell at `row` and `column`, and 0 for a dead one or none.
+abbrev pub at : List Bool → ℕ → Option ℕ → Option ℕ → ℕ
+at cells columns (Some r) (Some c) = cond (cell cells (r * columns + c)) 1 0
+at cells columns (Some r) None = 0
+at cells columns None c = 0
+
+-- The live cells among the eight around the one at `r` and `c`.
+abbrev pub neighbors : List Bool → ℕ → ℕ → Bool → ℕ → ℕ → ℕ
+neighbors cells columns rows wrap r c =
+  at cells columns (before wrap rows r) (before wrap columns c)
+    + at cells columns (before wrap rows r) (Some c)
+    + at cells columns (before wrap rows r) (after wrap columns c)
+    + at cells columns (Some r) (before wrap columns c)
+    + at cells columns (Some r) (after wrap columns c)
+    + at cells columns (after wrap rows r) (before wrap columns c)
+    + at cells columns (after wrap rows r) (Some c)
+    + at cells columns (after wrap rows r) (after wrap columns c)
+
+-- The cell at index `i` in the next generation.
+abbrev pub next_cell : List Bool → ℕ → ℕ → Bool → ℕ → Bool
+next_cell cells columns rows wrap i = lives (cell cells i) (neighbors cells columns rows wrap (i / columns) (i % columns))
+
+-- `next` is the generation after `cells`: as many cells, each by the rule.
+abbrev pub IsNext : List Bool → ℕ → ℕ → Bool → List Bool → Type 0
+IsNext cells columns rows wrap next =
+  (length next ≡ length cells)
+    × ((i : ℕ) → i < length cells → get_elem? next i ≡ Some (next_cell cells columns rows wrap i))

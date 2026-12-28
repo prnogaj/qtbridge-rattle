@@ -38,12 +38,20 @@ as_rust() {
   fi
 }
 
+# A plain Rattle module as Rust: without the lines that are its clauses, ghost imports and marks.
+without_contracts() {
+  sed -E -e '/^\s*(requires|ensures)( [a-z_]+)? \{.*\}$/d' -e '/^ghost \{.*\};$/d' \
+    -e '/^\s*#\[(total|never_panics)\]$/d' "$1" >"$2"
+}
+
 flags=(--edition 2024 -A dead_code -A improper_ctypes)
 link=(-C "link-arg=$src/$bridge"
       -L "native=$qt_libs" -l Qt6Quick -l Qt6QmlModels -l Qt6Qml -l Qt6OpenGL -l Qt6Network -l Qt6Gui -l Qt6Core
       -l stdc++ -C "link-arg=-Wl,-rpath,$qt_libs")
 
 # The crates, then the programs, which may use any of them.
+# Life's rule is plain Rattle with contracts, which rustc reads once they are taken out.
+without_contracts demos/life/rules/src/rule.rt "$out/rule.rs"
 crates=()
 for crate in qt:qt/src/lib.rt life_rules:demos/life/rules/src/lib.rt; do
   name=${crate%%:*}

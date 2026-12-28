@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Lists use at_pushed
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front
+from Rattle.life_rules.crate.needs use rule-next_generation-loop-i-preserved-goal
+from Rattle.life_rules.specs use next_cell
+from RattleGenerated.Prelude use List, Some, false, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, []
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, lengths
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_elements)
+
+-- A push keeps the cells before it, and adds the next one by the rule.
+pub rule-next_generation-loop-i-preserved {𝓁} : rule-next_generation-loop-i-preserved-goal {𝓁}
+rule-next_generation-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let pushed : known.borrow-push.new ≡ known.loop-i.next ++ [ known.lives.result ] = known.push.ensures.value in
+  let inside : known.loop-i.i < length known.args.cells.now = omega (known.loop-i-test.is, known.len-2.ensures.value) in
+  let bound : known.i.result ≤ length known.args.cells.now = omega (known.i.is, inside) in
+  let filled : length known.borrow-push.new ≡ known.i.result = rw pushed (grind (lengths, inv.2, known.i.is)) in
+  let element : (j : ℕ) → j < known.i.result
+      → get_elem? known.borrow-push.new j ≡ Some (next_cell known.args.cells.now known.args.columns known.args.rows known.args.wrap j)
+    = λ j below.
+      let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (below, known.i.is) in
+      elim cases [
+        inl earlier ↦ rw pushed (at_front known.loop-i.next [ known.lives.result ] j (omega (earlier, inv.2)) ∙ inv.3 j earlier)
+      | inr same ↦
+          let own : get_elem? known.args.cells.now known.loop-i.i ≡ Some (get_or known.args.cells.now known.loop-i.i false)
+            = get_elem?-eq-get_or known.args.cells.now false inside in
+          let value : known.lives.result ≡ next_cell known.args.cells.now known.args.columns known.args.rows known.args.wrap j
+            = grind (known.lives.ensures.value, known.neighbors.ensures.value, known.element-cells.is, own, same) in
+          rw pushed (at_pushed known.loop-i.next known.lives.result j (omega (same, inv.2)) ∙ ap Some value)
+      ] in
+  (inv.0, bound, filled, element)

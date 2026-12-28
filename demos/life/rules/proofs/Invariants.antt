@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.life_rules.crate.given use rule-next_generation-given
+from Rattle.life_rules.specs use next_cell
+from RattleGenerated.Prelude use Some, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, length
+
+abbrev pub rule-next_generation {𝓁} : rule-next_generation-given {𝓁, _}
+rule-next_generation = record {
+  loop-i = λ now.
+    (length now.cells.now ≡ now.columns * now.rows)
+      × (now.i ≤ length now.cells.now)
+      × (length now.next ≡ now.i)
+      × ((j : ℕ) → j < now.i → get_elem? now.next j ≡ Some (next_cell now.cells.now now.columns now.rows now.wrap j));
+  loop-i-measure = λ now. length now.cells - now.i;
+}

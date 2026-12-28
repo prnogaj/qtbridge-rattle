@@ -1,0 +1,95 @@
+//! Conway's rule, B3/S23, with its contracts: specs/Lib.antt says what each function returns, and
+//! proofs/ proves it. It is plain Rattle, unlike the rest of the crate.
+//!
+//! scripts/check_with_rustc.sh compiles this file with rustc after deleting each line that is a
+//! clause, a `ghost` import or a mark such as `#[total]`, so keep each of those on a line of its own.
+
+ghost { from native.List use get_elem? };
+
+/// Whether a cell lives in the next generation: it is born with 3 live neighbors, and survives
+/// with 2 or 3.
+#[total]
+fn lives(was: bool, neighbors: u8) -> bool
+    ensures { result ≡ specs.lives was neighbors }
+{
+    neighbors == 3 || (was && neighbors == 2)
+}
+
+/// The coordinate before `k` on an axis of `n` cells. Past the edge, that is the last one when
+/// the board wraps, and none when it doesn't.
+#[total]
+fn before(wrap: bool, n: usize, k: usize) -> Option<usize>
+    requires { k < n }
+    ensures { result ≡ specs.before wrap n k }
+{
+    if k == 0 {
+        if wrap { Some(n - 1) } else { None }
+    } else {
+        Some(k - 1)
+    }
+}
+
+/// The coordinate after `k` on an axis of `n` cells: the first one past the edge when the board
+/// wraps, and none when it doesn't.
+#[total]
+fn after(wrap: bool, n: usize, k: usize) -> Option<usize>
+    requires { k < n }
+    ensures { result ≡ specs.after wrap n k }
+{
+    if k + 1 == n {
+        if wrap { Some(0) } else { None }
+    } else {
+        Some(k + 1)
+    }
+}
+
+/// 1 if the cell at `row` and `column` is alive, and 0 if it is dead or there is no such cell.
+#[total]
+fn at(cells: &[bool], columns: usize, rows: usize, row: Option<usize>, column: Option<usize>) -> u8
+    requires { (length cells.now ≡ columns * rows) × specs.Within rows row × specs.Within columns column }
+    ensures { result ≡ specs.at cells.now columns row column }
+{
+    match (row, column) {
+        (Some(r), Some(c)) => {
+            if cells[r * columns + c] { 1 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+/// How many of the eight cells around the one at `row` and `column` are alive.
+#[total]
+fn neighbors(cells: &[bool], columns: usize, rows: usize, wrap: bool, row: usize, column: usize) -> u8
+    requires { (length cells.now ≡ columns * rows) × (row < rows) × (column < columns) }
+    ensures { result ≡ specs.neighbors cells.now columns rows wrap row column }
+{
+    let (up, down) = (before(wrap, rows, row), after(wrap, rows, row));
+    let (left, right) = (before(wrap, columns, column), after(wrap, columns, column));
+    let (here_row, here_column) = (Some(row), Some(column));
+    at(cells, columns, rows, up, left) + at(cells, columns, rows, up, here_column) + at(cells, columns, rows, up, right)
+        + at(cells, columns, rows, here_row, left) + at(cells, columns, rows, here_row, right)
+        + at(cells, columns, rows, down, left) + at(cells, columns, rows, down, here_column) + at(cells, columns, rows, down, right)
+}
+
+/// The generation after `cells`, a board of `columns` by `rows` cells counted by rows from the top
+/// left, whose edges wrap around when `wrap` is on. A list of another size comes back as it is.
+#[total]
+pub fn next_generation(cells: &[bool], columns: usize, rows: usize, wrap: bool) -> Vec<bool>
+    ensures { length cells.now ≡ columns * rows → specs.IsNext cells.now columns rows wrap result }
+{
+    let fits = match columns.checked_mul(rows) {
+        Some(n) => n == cells.len(),
+        None => false,
+    };
+    if !fits {
+        return cells.to_vec();
+    }
+    let mut next = Vec::new();
+    let mut i = 0;
+    while i < cells.len() {
+        let (row, column) = (i / columns, i % columns);
+        next.push(lives(cells[i], neighbors(cells, columns, rows, wrap, row, column)));
+        i += 1;
+    }
+    next
+}

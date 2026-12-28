@@ -1,6 +1,7 @@
 """life_rules: Life's rules, with no Qt in them. //demos/life shows them.
 
-bazel test //demos/life/rules runs their unit tests (#[test] in src/lib.rt).
+The rule itself, src/rule.rt, is proved against specs/Lib.antt, in AnTT. bazel test
+//demos/life/rules checks those proofs and runs the unit tests (#[test] in src/lib.rt).
 """
 
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
