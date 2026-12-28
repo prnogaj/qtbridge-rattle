@@ -1,0 +1,61 @@
+"""Verification tooling for QML: a qmllint plugin, Verify, and its tests.
+
+    bazel build //verify:qmllint_plugins   the folder to give qmllint: -P $PWD/bazel-bin/verify/qmllint
+    bazel test //verify:verify_test        each check against the files in tests/
+
+scripts/lint_qml.sh builds the plugin and lints all QML with it.
+"""
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# moc writes the plugin's metadata and meta-object code, which verify.cpp includes.
+genrule(
+    name = "plugin_moc",
+    srcs = [
+        "plugin/verify.cpp",
+        "plugin/verify.json",
+    ],
+    outs = ["plugin/verify_moc.h"],
+    cmd = "$(location @qt6//:moc) $(location plugin/verify.cpp) -o $@",
+    tools = ["@qt6//:moc"],
+)
+
+cc_binary(
+    name = "libverifyplugin.so",
+    srcs = [
+        "plugin/verify.cpp",
+        "plugin/verify_moc.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-fPIC",
+        "-DQT_NO_DEBUG",
+    ],
+    linkshared = True,
+    deps = ["@qt6//:qml_compiler"],
+)
+
+# qmllint loads every plugin in a folder, so the plugin gets one of its own.
+genrule(
+    name = "qmllint_plugins",
+    srcs = [":libverifyplugin.so"],
+    outs = ["qmllint/libverifyplugin.so"],
+    cmd = "cp $< $@",
+    visibility = ["//visibility:public"],
+)
+
+sh_test(
+    name = "verify_test",
+    size = "small",
+    srcs = ["tests/verify_test.sh"],
+    args = [
+        "$(rootpath @qt6//:qmllint)",
+        "$(rootpath :qmllint_plugins)",
+        "$(rootpath tests/clean.qml)",
+    ],
+    data = [
+        ":qmllint_plugins",
+        "@qt6//:qmllint",
+    ] + glob(["tests/*.qml"]),
+)

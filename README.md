@@ -63,6 +63,7 @@ rattle_qt_app(name = "hello")   # src/main.rt, with qml/ built into the program
 | [demos/life](demos/life) | Conway's Game of Life: properties, a writable property, signals, methods with arguments, and a list model with a row per cell. |
 | [demos/tracer](demos/tracer) | A viewer for the verified ray tracer in Rattle's examples: rendering on a thread of its own, notifications from that thread, pictures served to QML, and a gadget for each finished render. |
 | [qt/tests/counter](qt/tests/counter) | Every section of `qobject!`, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML. |
+| [verify](verify) | Verify, a qmllint plugin that finds binding loops in QML before it runs, including those through implicit sizes, text and positioners. |
 
 ## Quick start
 
@@ -76,7 +77,7 @@ bazel run //demos/tracer               # the ray tracer viewer, in Rattle
 bazel test //...                       # every check, with the programs built by Rattle's compiler
 scripts/check_with_rustc.sh            # the qt crate and the programs, compiled by rustc: seconds, not hours
 bazel test //bridge/...                # the runtime's own checks, which need no Rattle compiler
-scripts/lint_qml.sh                    # qmllint over the QML
+scripts/lint_qml.sh                    # qmllint over the QML, with Verify: no binding loops
 ```
 
 [docs/getting-started.md](docs/getting-started.md) covers installing Qt, Bazel and Rattle, and writing your first program.
@@ -87,6 +88,7 @@ scripts/lint_qml.sh                    # qmllint over the QML
 - [The qt crate](docs/qt-crate.md): `qobject!`, `list_model!`, `gadget!`, threads, pictures, and the classes under the macros.
 - [Bazel rules](docs/bazel.md): `rattle_qt_app`, `qml_module`, `qml_test`, and how Qt is found.
 - [How it works](docs/architecture.md): the C ABI, the runtime, and why it is built this way.
+- [Verifying QML](docs/verification.md): what qmllint and the Verify plugin check, and how to add a check.
 - [Troubleshooting](docs/troubleshooting.md): what the bridge's messages mean, and common problems.
 
 ## Safety

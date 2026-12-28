@@ -1,7 +1,11 @@
 #!/bin/bash
 # Runs qmllint over the repo's QML, in WSL. Fails if it warns.
-#   scripts/lint_qml.sh               every .qml file of the repo, new ones too
+#   scripts/lint_qml.sh               every .qml file of the repo, new ones too, but verify/tests'
+#                                     (they break the checks on purpose)
 #   scripts/lint_qml.sh FILE.qml ...  only these
+#
+# qmllint runs with the repo's own plugin, Verify (verify/), which Bazel builds: it finds
+# properties that depend on each other in a loop.
 #
 # `import common` resolves to demos/common/qml, with a qmldir made the way qml_module makes it.
 # A program's module, as `import life`, resolves to the types of its backend, which
@@ -18,6 +22,14 @@ qmllint=$("$qtpaths" --query QT_INSTALL_BINS)/qmllint
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+# qmllint loads each plugin of the folder it is given, by an absolute path.
+if ! bazel build --repo_env=QT6_DIR="$QT6_DIR" //verify:qmllint_plugins >"$tmp/bazel.log" 2>&1; then
+  cat "$tmp/bazel.log" >&2
+  echo "The Verify plugin didn't build" >&2
+  exit 1
+fi
+plugins=$(cd "$(bazel info --repo_env=QT6_DIR="$QT6_DIR" bazel-bin 2>/dev/null)/verify/qmllint" && pwd)
 
 # The common module, as an import folder: its files and a qmldir.
 mkdir "$tmp/common"
@@ -44,7 +56,7 @@ done < <(git ls-files --cached --others --exclude-standard '*BUILD.bazel' | xarg
 if [ $# -gt 0 ]; then
   files=("$@")
 else
-  mapfile -t files < <(git ls-files --cached --others --exclude-standard '*.qml')
+  mapfile -t files < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*')
 fi
 # The common module's own files are linted from the import folder, where the qmldir is.
 targets=()
@@ -55,7 +67,7 @@ for file in "${files[@]}"; do
   esac
 done
 
-"$qmllint" --json "$tmp/report.json" -I "$tmp" "${targets[@]}" >/dev/null 2>&1 || true
+"$qmllint" --json "$tmp/report.json" -P "$plugins" -I "$tmp" "${targets[@]}" >/dev/null 2>&1 || true
 [ -s "$tmp/report.json" ] || { echo "qmllint wrote no report" >&2; exit 1; }
 
 python3 -I - "$tmp/report.json" "$tmp/common/" "demos/common/qml/" "$src/" "${#targets[@]}" <<'PY'

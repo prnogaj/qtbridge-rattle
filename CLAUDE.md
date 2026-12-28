@@ -9,6 +9,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 - `bazel/defs.bzl`: `rattle_qt_app`, `qml_module`, `qml_test`. `bazel/qt.bzl`: finds Qt as `@qt6`.
 - `apps/hello`, `demos/life`, `demos/tracer`: programs. `demos/life/rules`: Life's rules as a crate with no Qt, and its `rattle_test`. Each is `src/main.rt` + `qml/` + `tests/<name>_check.qml`.
 - `demos/common`: shared QML components (`import common`). `Theme` is a singleton; the buttons and sliders take Tab focus and keys.
+- `verify/`: Verify, a qmllint plugin (`plugin/verify.cpp`, on Qt's QQmlSA API) that finds binding loops. `tests/`: a QML file per case, whose `// expect:` lines are its warnings. See `docs/verification.md`.
 - `third_party/rattle`: a symlink to the Rattle checkout (made by `scripts/setup_bazel.sh`; ignored by Bazel and Git).
 
 ## Environment
@@ -25,7 +26,8 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 |---|---|---|
 | `scripts/check_with_rustc.sh` | rustc | the qt crate, hello, counter and Life compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
 | `bazel test //bridge/...` | Qt | the runtime's rules, broken on purpose from C. |
-| `scripts/lint_qml.sh` | Qt | qmllint over all QML: no warnings. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!` and `gadget!` declarations. |
+| `bazel test //verify/...` | Qt | the Verify plugin, against the files in `verify/tests`. |
+| `scripts/lint_qml.sh` | Qt, Bazel | qmllint over all QML, with the Verify plugin: no warnings, so no binding loops. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!` and `gadget!` declarations. |
 | `bazel test //...` | Rattle's compiler (`third_party/rattle/build/rattle`) | everything, built by Rattle. |
 
 The `/run-checks` skill says how to read failures.
@@ -47,7 +49,7 @@ Rattle files are `.rt` and start with `#![dialect(Rust)]`. The dialect is close 
 - **The bridge never fails silently.** Misuse aborts through `fail()` with a message naming the rule, and `bridge/tests/misuse_test.sh` checks each message. A new rule gets a new case there and a row in `docs/troubleshooting.md`.
 - **QML never runs inside a callback.** Notifications are queued (`enqueue`). Anything that would run QML at once calls `requireOutsideCallback`. Anything that makes QObjects calls `requireGuiThread`.
 - **A program's QML check covers its whole QML API.** When the API changes, change `tests/<name>_check.qml` with it.
-- **Docs follow the code.** The qt crate's API is documented in `qt/src/lib.rt` and `docs/qt-crate.md`; the ABI in `rattlebridge.h`; rules in `docs/bazel.md`. Examples in docs must compile.
+- **Docs follow the code.** The qt crate's API is documented in `qt/src/lib.rt` and `docs/qt-crate.md`; the ABI in `rattlebridge.h`; rules in `docs/bazel.md`; Verify's checks in `verify/plugin/verify.cpp` and `docs/verification.md`. Examples in docs must compile.
 - Don't commit `user.bazelrc`, `third_party/rattle`, `bazel-*` or `MODULE.bazel.lock`.
 
 ## Skills

@@ -1,0 +1,14 @@
+{
+    "name": "Verify",
+    "author": "rattlebridge",
+    "description": "Finds properties that depend on each other in a loop",
+    "version": "1.0",
+    "loggingCategories": [
+        {
+            "name": "binding-loop",
+            "settingsName": "BindingLoop",
+            "defaultSeverity": "warning",
+            "description": "Properties that depend on each other in a loop, through bindings, implicit sizes, text, positioners and anchors"
+        }
+    ]
+}

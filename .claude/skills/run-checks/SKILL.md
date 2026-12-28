@@ -13,6 +13,7 @@ Everything runs in Linux. On Windows, write the commands into a script and run i
 |---|---|
 | `qt/src/lib.rt`, a program's `src/` or QML | `scripts/check_with_rustc.sh`, then `bazel test //...` if Rattle's compiler is there |
 | any `.qml` | `scripts/lint_qml.sh`, and look at the window (below): the checks replace `Main.qml` |
+| `verify/` | `bazel test //verify/...`, then `scripts/lint_qml.sh` |
 | `bridge/` | `bazel test //bridge/...`, `scripts/check_with_rustc.sh`, then `bazel test //...` if Rattle's compiler is there |
 | `bazel/` | `bazel build --nobuild //...` (analysis), then the tests above |
 | docs with code | compile the example (see below) |
@@ -28,6 +29,8 @@ Is Rattle's compiler there? `test -x third_party/rattle/build/rattle`. Without i
 - **SIGSEGV in Qt at start of a Rattle build**: stack too small; see `foreign_stack` in [docs/bazel.md](../../../docs/bazel.md).
 - **A check times out**: an awaited signal never came. Check that the code emits it, and that a worker thread's notify isn't stuck behind a lock the GUI thread holds.
 - **lint_qml.sh** prints `file:line:column: message [kind]` per qmllint warning, or `no warnings`. It knows each program's singletons and gadgets from `scripts/qmltypes.py`, so `Member "x" not found on type "Life"` is a real misspelling or a missing `qobject!` member, and a failure of `qmltypes.py` names the declaration it can't read. Fix the rest: qualify through an id (`root.x`), give delegates `required property`s, and keep `pragma ComponentBehavior: Bound` where delegates reach outer ids. If only a newer Qt can type a line, a `// qmllint disable <kind>` comment with the reason is the way out, as `demos/life/qml/Board.qml` has.
+- **`Binding loop: a -> b -> a [Plugin.Verify.binding-loop]`** from lint_qml.sh: each property follows the next, through bindings and what Qt Quick adds (in brackets), back to the first ([docs/verification.md](../../../docs/verification.md)). Break the loop: give the item a size of its own, or read a property that isn't in it. A loop that a condition keeps from running gets `// qmllint disable Plugin.Verify.binding-loop` on the reported line, with the reason.
+- **verify_test** prints `PASS`/`FAIL` per file of `verify/tests`, with the warnings it wanted and got, and all of qmllint's output.
 - **misuse_test** prints `PASS`/`FAIL` per rule. A FAIL with `the bridge let '<mode>' through` means a guard is missing in `runtime.cpp`.
 
 ## Looking at the UI

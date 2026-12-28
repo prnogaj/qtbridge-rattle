@@ -1,0 +1,71 @@
+# Verifying QML
+
+A program's QML is checked before it runs, in two layers:
+
+1. **Types.** A program's backend objects are singletons of its QML module, and [scripts/qmltypes.py](../scripts/qmltypes.py) writes their types from the `qobject!` and `gadget!` declarations ([Singletons](qt-crate.md#singletons)). qmllint then checks each use of the backend, such as a misspelt property or a gadget's field.
+2. **Dependencies.** Verify, a qmllint plugin in [verify/](../verify), checks what the properties of a file depend on. Its first check finds binding loops.
+
+[scripts/lint_qml.sh](../scripts/lint_qml.sh) builds Verify with Bazel and runs qmllint with it over the repo's QML; any warning fails it. `bazel test //verify/...` checks the plugin against the files in [verify/tests](../verify/tests).
+
+## Binding loops
+
+Qt reports a binding loop when one runs (`Binding loop detected for property "width"`), and only if it runs. Verify finds the loop in the source, including the parts that Qt Quick adds itself:
+
+```qml
+import QtQuick
+
+Item {
+    id: root
+    property int pad: 4
+    width: label.implicitWidth + 2 * root.pad
+    Rectangle { id: box; width: root.width }
+    Text { id: label; text: "w " + box.width }
+}
+```
+
+```
+Binding loop: box.width -> root.width -> label.implicitWidth -> label.text (a Text's size follows its text and font) -> box.width [Plugin.Verify.binding-loop]
+```
+
+Read each arrow as "follows". An arrow without a reason is a binding that reads the next property; a reason in brackets names what Qt Quick does. Each property of an object in the file is a node. Its value follows:
+
+| Of | It follows | Reason shown |
+|---|---|---|
+| a binding | each property its expression reads, through ids and `parent` | none |
+| an item's `width`, when nothing sets it (no binding, anchors or layout; not the file's root) | its `implicitWidth`; `height` likewise | its implicit size, as its size isn't set |
+| a Text's implicit, content and painted sizes, `lineCount`, `truncated` | its `text` and `font` | a Text's size follows its text and font |
+| a Text's implicit, content and painted heights, `lineCount`, `truncated`, when it has a `wrapMode` | its `width` | a wrapping Text's height follows its width |
+| a Row, Column, Grid or Flow's implicit size | its children's sizes | a positioner's size follows its children |
+| an item's size, with `anchors.fill` | its target's size | anchors.fill |
+| a group, as `font` | each part bound in the file, as `font.pixelSize` | none |
+
+The loop is reported once, starting at the node whose name sorts first, at its first binding. Nodes are named by id, or as `Type@line`.
+
+A loop that only a condition keeps from running is still reported, as the source allows it. When it is meant, put `// qmllint disable Plugin.Verify.binding-loop` on the reported line, with the reason.
+
+### Not followed yet
+
+These parts of the graph are missing, so a loop through them goes unreported:
+
+- calls of JS functions, and reads inside them;
+- layouts (`QtQuick.Layouts`): a layout's implicit size from its children's `Layout.*` and implicit sizes;
+- `childrenRect`, delegates and their views, `Loader`s, and other files' components;
+- anchors other than `fill`. Any anchor stops an item's size from following its implicit size, as if it set the size.
+
+## Using it elsewhere
+
+Verify needs only qmllint, not the bridge. Build it against the same Qt as the qmllint that will load it, then give qmllint its folder by an absolute path:
+
+```bash
+bazel build //verify:qmllint_plugins
+qmllint -P "$(bazel info bazel-bin)/verify/qmllint" Main.qml
+```
+
+## Adding a check
+
+A check is a logging category and a pass:
+
+1. Add the category to [verify/plugin/verify.json](../verify/plugin/verify.json), with `"defaultSeverity": "warning"`: without it, qmllint shows the warning as info and `lint_qml.sh` lets it through.
+2. Give its warnings the id `Plugin.Verify.<category>`, the name qmllint registers for a category of a plugin that isn't Qt's. A different id matches no category, and its warnings are info too.
+3. Register a pass in `VerifyPlugin::registerPasses`. qmllint calls a pass's `onBinding` and `onRead` in its own order, not the source's. A check that needs the whole file, as `Loops` does, must give the same result in any order.
+4. Add a file to `verify/tests` for each case. Its `// expect: <message>` lines are the warnings it must get, in any order, and a file without them must get none. Add a file of near misses, as [clean.qml](../verify/tests/clean.qml) is for loops.
