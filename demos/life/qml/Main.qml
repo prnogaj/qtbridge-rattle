@@ -88,10 +88,10 @@ Window {
         onTriggered: root.toast = ""
     }
 
-    // Off while a button has focus, so that Space presses it.
+    // Off while a button or the board has focus, so that Space presses it or toggles a cell.
     Shortcut {
         sequence: "Space"
-        enabled: !(root.activeFocusItem as PillButton)
+        enabled: !(root.activeFocusItem as PillButton) && !board.activeFocus
         onActivated: root.playing = !root.playing
     }
     Shortcut {

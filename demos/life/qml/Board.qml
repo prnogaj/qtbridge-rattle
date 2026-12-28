@@ -3,7 +3,8 @@ import QtQuick
 import common
 import life
 
-// The grid of cells. Each cell reads the `alive`, `age` and `trail` roles of Life.cells.
+// The grid of cells. Each cell reads the `alive`, `age` and `trail` roles of Life.cells. Tab gives it
+// focus: the arrow keys then move a cursor, and Space or Enter toggles the cell under it.
 Item {
     id: root
 
@@ -11,6 +12,10 @@ Item {
     // The distance from one cell to the next, and the gap on each side of a cell's square.
     readonly property real cell: Math.max(4, Math.floor(Math.min(width / Life.columns, height / Life.rows)))
     readonly property real gap: Math.max(1, cell * 0.09)
+
+    // The cursor's cell, for the keyboard.
+    property int cursorColumn: Math.floor(Life.columns / 2)
+    property int cursorRow: Math.floor(Life.rows / 2)
 
     component Cell: Rectangle {
         required property bool alive
@@ -48,6 +53,27 @@ Item {
         return Theme.cellEmpty;
     }
 
+    // Moves the cursor, which stays on the grid.
+    function move(columns: int, rows: int) {
+        cursorColumn = Math.max(0, Math.min(Life.columns - 1, cursorColumn + columns));
+        cursorRow = Math.max(0, Math.min(Life.rows - 1, cursorRow + rows));
+    }
+
+    function toggleCursor() {
+        move(0, 0); // onto the grid, if that has shrunk
+        Life.toggle(cursorRow * Life.columns + cursorColumn);
+    }
+
+    activeFocusOnTab: true
+
+    Keys.onLeftPressed: move(-1, 0)
+    Keys.onRightPressed: move(1, 0)
+    Keys.onUpPressed: move(0, -1)
+    Keys.onDownPressed: move(0, 1)
+    Keys.onSpacePressed: toggleCursor()
+    Keys.onReturnPressed: toggleCursor()
+    Keys.onEnterPressed: toggleCursor()
+
     Grid {
         id: grid
 
@@ -62,6 +88,18 @@ Item {
 
             delegate: Cell {}
         }
+    }
+
+    Rectangle {
+        visible: root.activeFocus
+        x: grid.x + root.cursorColumn * root.cell - root.gap
+        y: grid.y + root.cursorRow * root.cell - root.gap
+        width: root.cell
+        height: root.cell
+        radius: width * 0.32
+        color: "transparent"
+        border.color: Theme.text
+        border.width: 2
     }
 
     // Click toggles a cell; dragging paints with the state the first cell took.

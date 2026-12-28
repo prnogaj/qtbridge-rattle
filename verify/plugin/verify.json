@@ -1,7 +1,7 @@
 {
     "name": "Verify",
     "author": "rattlebridge",
-    "description": "Finds properties that depend on each other in a loop",
+    "description": "Finds properties that depend on each other in a loop, and input that Tab can't reach or leave",
     "version": "1.0",
     "loggingCategories": [
         {
@@ -9,6 +9,18 @@
             "settingsName": "BindingLoop",
             "defaultSeverity": "warning",
             "description": "Properties that depend on each other in a loop, through bindings, implicit sizes, text, positioners and anchors"
+        },
+        {
+            "name": "unreachable",
+            "settingsName": "Unreachable",
+            "defaultSeverity": "warning",
+            "description": "What a user can click or type in, but not reach with Tab"
+        },
+        {
+            "name": "focus-trap",
+            "settingsName": "FocusTrap",
+            "defaultSeverity": "warning",
+            "description": "What Tab reaches and can't leave"
         }
     ]
 }

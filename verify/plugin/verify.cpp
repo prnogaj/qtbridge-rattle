@@ -35,6 +35,9 @@
 // condition keeps from running is reported, as the source allows it:
 // `// qmllint disable Plugin.Verify.binding-loop` on the reported line silences it.
 //
+// Plugin.Verify.unreachable: what a user can click or type in, but not reach with Tab.
+// Plugin.Verify.focus-trap: what Tab reaches and can't leave. The class Focus has their rules.
+//
 // qmllint shows a plugin one file at a time. So with $VERIFY_SUMMARIES set to a folder, the plugin
 // writes there what each property of a file's root follows among the root's others, and reads it
 // where another file uses the component. verify/summarize.sh runs qmllint until they settle.
@@ -61,6 +64,8 @@ namespace {
 
 // qmllint names the categories of a plugin that isn't Qt's "Plugin.<name>.<category>".
 constexpr QQmlSA::LoggerWarningId bindingLoop{"Plugin.Verify.binding-loop"};
+constexpr QQmlSA::LoggerWarningId unreachable{"Plugin.Verify.unreachable"};
+constexpr QQmlSA::LoggerWarningId focusTrap{"Plugin.Verify.focus-trap"};
 
 // A property of an object of the file.
 struct Node {
@@ -230,7 +235,8 @@ public:
                 const QQmlSA::Element &readScope, QQmlSA::SourceLocation location) override
     {
         const QQmlSA::Element element = reached(owner, location);
-        if (!isInstance(element))
+        // A capital starts a type's name, as in `KeyNavigation.BeforeItem`.
+        if (!isInstance(element) || property.isEmpty() || property.front().isUpper())
             return;
         const QQmlSA::Element next = navigation({location.offset(), Node{element, property}});
         if (!next.isNull())
@@ -880,6 +886,201 @@ private:
     QSet<QString> m_reported;
 };
 
+// Checks that Tab reaches each thing that takes input, and gets out of it again. The rules are what
+// Qt does, which verify/tests/qt_test.py checks by pressing Tab:
+//
+//   - a control takes Tab unless its focusPolicy or activeFocusOnTab says no; a TextInput, a TextEdit
+//     and any other item only with activeFocusOnTab;
+//   - a TextArea or a TextEdit keeps Tab for its text, unless Keys handles it, or KeyNavigation.tab
+//     does with the priority BeforeItem;
+//   - KeyNavigation.tab goes where it says, so a ring of them shuts out everything else.
+class Focus final : public QQmlSA::ElementPass {
+public:
+    explicit Focus(QQmlSA::PassManager *manager, const QQmlSA::Element &root)
+        : ElementPass(manager), m_file(root.filePath())
+    {
+        m_item = resolveType("QtQuick", "Item");
+        m_mouseArea = resolveType("QtQuick", "MouseArea");
+        m_tapHandler = resolveType("QtQuick", "TapHandler");
+        m_textInput = resolveType("QtQuick", "TextInput");
+        m_textEdit = resolveType("QtQuick", "TextEdit");
+        m_textField = resolveType("QtQuick.Templates", "TextField");
+        m_textArea = resolveType("QtQuick.Templates", "TextArea");
+        for (const char *name : {"AbstractButton", "ComboBox", "Dial", "RangeSlider", "Slider", "SpinBox", "Tumbler"})
+            m_controls.append(resolveType("QtQuick.Templates", name));
+    }
+
+    bool shouldRun(const QQmlSA::Element &element) override
+    {
+        return !element.isNull() && element.filePath() == m_file
+               && element.scopeType() == QQmlSA::ScopeType::QMLScope;
+    }
+
+    void run(const QQmlSA::Element &element) override
+    {
+        const QString what = element.baseTypeName();
+        const bool pointer = (is(element, m_mouseArea) && handles(element, {"onClicked", "onPressed", "onDoubleClicked"}))
+                             || (is(element, m_tapHandler) && handles(element, {"onTapped", "onDoubleTapped"}));
+        if (pointer) {
+            bool reached = false;
+            for (QQmlSA::Element at = element; !at.isNull() && !reached; at = at.parentScope())
+                reached = takesTab(at);
+            if (!reached)
+                emitWarning(QStringLiteral("Only a pointer can use this %1: Tab reaches neither it nor what it is in")
+                                    .arg(what), unreachable, element.sourceLocation());
+            return;
+        }
+        if (is(element, m_item) && takesInput(element) && !takesTab(element)) {
+            // A component that says no to Tab is reported in its own file.
+            const bool own = element.hasOwnPropertyBindings(QStringLiteral("focusPolicy"))
+                             || element.hasOwnPropertyBindings(QStringLiteral("activeFocusOnTab"))
+                             || !element.baseType().isComposite() || !ownFile(element.baseType());
+            if (own)
+                emitWarning(QStringLiteral("Tab doesn't reach this %1").arg(what), unreachable, element.sourceLocation());
+            return;
+        }
+        if (!takesTab(element))
+            return;
+        m_takers.insert(element);
+        const QQmlSA::Element navigation = attached(element, QStringLiteral("KeyNavigation"));
+        const bool navigates = !navigation.isNull() && navigation.hasOwnPropertyBindings(QStringLiteral("tab"));
+        const bool text = (is(element, m_textArea) || is(element, m_textEdit))
+                          && !element.hasPropertyBindings(QStringLiteral("readOnly"));
+        if (text && !handlesTab(element)
+            && !(navigates && source(navigation, QStringLiteral("priority")).contains(QLatin1String("BeforeItem")))) {
+            if (!element.baseType().isComposite() || !ownFile(element.baseType()))
+                emitWarning(QStringLiteral("Tab can't leave this %1, which types it: set KeyNavigation.tab, with "
+                                           "KeyNavigation.priority: KeyNavigation.BeforeItem").arg(what),
+                            focusTrap, element.sourceLocation());
+        } else if (navigates) {
+            const QQmlSA::Element next = resolveIdToElement(source(navigation, QStringLiteral("tab")).trimmed(), element);
+            if (!next.isNull())
+                m_next.insert(element, next);
+        }
+        reportRings();
+    }
+
+private:
+    static bool is(const QQmlSA::Element &element, const QQmlSA::Element &type)
+    {
+        return !type.isNull() && !element.isNull() && element.inherits(type);
+    }
+
+    // Whether a component's file is one of the program's, and not Qt's, whose controls are QML too.
+    static bool ownFile(const QQmlSA::Element &type)
+    {
+        return !type.filePath().contains(QLatin1String("/QtQuick/"));
+    }
+
+    static bool handles(const QQmlSA::Element &element, std::initializer_list<const char *> handlers)
+    {
+        return std::any_of(handlers.begin(), handlers.end(), [&](const char *handler) {
+            return element.hasOwnPropertyBindings(QString::fromLatin1(handler));
+        });
+    }
+
+    bool isControl(const QQmlSA::Element &element) const
+    {
+        return is(element, m_textField) || is(element, m_textArea)
+               || std::any_of(m_controls.begin(), m_controls.end(), [&](const QQmlSA::Element &type) {
+                      return is(element, type);
+                  });
+    }
+
+    bool takesInput(const QQmlSA::Element &element) const
+    {
+        return isControl(element) || is(element, m_textInput)
+               || (is(element, m_textEdit) && !element.hasPropertyBindings(QStringLiteral("readOnly")));
+    }
+
+    bool takesTab(const QQmlSA::Element &element)
+    {
+        if (!is(element, m_item))
+            return false;
+        const QString onTab = source(element, QStringLiteral("activeFocusOnTab")).trimmed();
+        if (!onTab.isEmpty())
+            return onTab != QLatin1String("false");
+        if (!isControl(element))
+            return false;
+        const QString policy = source(element, QStringLiteral("focusPolicy"));
+        return policy.isEmpty()
+               || !(policy.contains(QLatin1String("NoFocus")) || policy.contains(QLatin1String("ClickFocus")));
+    }
+
+    static QQmlSA::Element attached(const QQmlSA::Element &element, const QString &name)
+    {
+        const QList<QQmlSA::Binding> bindings = element.propertyBindings(name);
+        for (const QQmlSA::Binding &binding : bindings) {
+            if (binding.bindingType() == QQmlSA::BindingType::AttachedProperty)
+                return binding.attachedType();
+        }
+        return QQmlSA::Element();
+    }
+
+    static bool handlesTab(const QQmlSA::Element &element)
+    {
+        const QQmlSA::Element keys = attached(element, QStringLiteral("Keys"));
+        return !keys.isNull() && handles(keys, {"onTabPressed", "onPressed"});
+    }
+
+    // The source of what the object, or else its component, binds the property to: the API gives
+    // the value of neither an enum nor an id.
+    QString source(const QQmlSA::Element &element, const QString &property)
+    {
+        for (QQmlSA::Element at = element; !at.isNull(); at = at.baseType()) {
+            const QQmlSA::Binding::Bindings bindings = at.ownPropertyBindings(property);
+            for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+                const QQmlSA::SourceLocation location = it.value().sourceLocation();
+                QString &text = m_sources[at.filePath()];
+                if (text.isNull()) {
+                    QFile file(at.filePath());
+                    text = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QStringLiteral(" ");
+                }
+                return text.mid(location.offset(), location.length());
+            }
+        }
+        return QString();
+    }
+
+    // Reports each ring of KeyNavigation.tab that leaves out something else that takes Tab. The
+    // elements come one by one, so this looks again after each.
+    void reportRings()
+    {
+        for (auto it = m_next.cbegin(); it != m_next.cend(); ++it) {
+            QList<QQmlSA::Element> ring;
+            QQmlSA::Element at = it.key();
+            while (!at.isNull() && !ring.contains(at)) {
+                ring.append(at);
+                at = m_next.value(at);
+            }
+            if (at != it.key() || m_takers.size() <= ring.size())
+                continue;
+            const auto first = std::min_element(ring.begin(), ring.end(), [](const auto &a, const auto &b) {
+                return a.sourceLocation().offset() < b.sourceLocation().offset();
+            });
+            if (m_rings.contains(*first))
+                continue;
+            m_rings.insert(*first);
+            std::rotate(ring.begin(), first, ring.end());
+            QStringList names;
+            for (const QQmlSA::Element &element : std::as_const(ring))
+                names.append(resolveElementToId(element, element));
+            names.append(names.first());
+            emitWarning(QStringLiteral("KeyNavigation.tab goes round %1, so Tab never gets to anything else")
+                                .arg(names.join(QStringLiteral(" -> "))),
+                        focusTrap, ring.first().sourceLocation());
+        }
+    }
+
+    QString m_file;
+    QQmlSA::Element m_item, m_mouseArea, m_tapHandler, m_textInput, m_textEdit, m_textField, m_textArea;
+    QList<QQmlSA::Element> m_controls;
+    QHash<QString, QString> m_sources; // of each file read
+    QSet<QQmlSA::Element> m_takers;    // what takes Tab
+    QHash<QQmlSA::Element, QQmlSA::Element> m_next; // by KeyNavigation.tab
+    QSet<QQmlSA::Element> m_rings;     // reported, by their first element
+};
+
 } // namespace
 
 #ifdef Q_MOC_RUN
@@ -898,6 +1099,7 @@ public:
     {
         // Every object derives from QtObject, so the pass hears of every binding and read.
         manager->registerPropertyPass(std::make_shared<Loops>(manager, root), "QtQml", "QtObject");
+        manager->registerElementPass(std::make_unique<Focus>(manager, root));
     }
 };
 

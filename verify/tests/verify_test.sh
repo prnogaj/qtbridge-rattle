@@ -18,7 +18,7 @@ bash "$4" "$VERIFY_SUMMARIES" "$qmllint" -P "$plugins" "${files[@]}" || exit 1
 failures=0
 for file in "${files[@]}"; do
   output=$("$qmllint" -P "$plugins" "$file" 2>&1)
-  got=$(sed -n 's/^.*: \(Binding loop: .*\) \[Plugin\.Verify\.binding-loop\]$/\1/p' <<<"$output" | sort)
+  got=$(sed -n 's/^[A-Za-z]*: [^ ]*: \(.*\) \[Plugin\.Verify\.[a-z-]*\]$/\1/p' <<<"$output" | sort)
   want=$(sed -n 's|^ *// expect: ||p' "$file" | sort)
   if [ "$got" = "$want" ]; then
     echo "PASS  $(basename "$file")"

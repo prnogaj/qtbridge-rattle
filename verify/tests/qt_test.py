@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Runs each .qml file here in Qt, and checks which binding loops Qt itself reports.
+"""Runs each .qml file here in Qt, and checks which binding loops Qt itself reports, and where Tab goes.
 
-    qt_test.py <the qml tool> <a file of this folder>
+    qt_test.py <the qml tool> <qmltestrunner> <a file of this folder>
 
 Qt reports a loop only when a binding runs again while it runs, and most loops rest at a value
 where nothing does. So each binding that reads something gets a nudge added, which then changes a
 few times. A file's "// qt:" lines give what Qt must report, as `<type> <property>`, or `polish` for a
 layout that keeps asking to be laid out. A file whose loops Qt never sees says `// qt: silent` and
 why. A file without such lines must get no report: so Verify's near misses are no loops in Qt either.
+
+A file with a "// tab:" line is about focus instead: Tab, pressed again and again from the start,
+must get to those ids, in that order, and to nothing else.
 """
 
 import concurrent.futures
@@ -45,9 +48,51 @@ def nudged(source):
     return source
 
 
-def check(qml, path):
+def environment(folder):
+    return dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=folder, HOME=folder,
+                QT_FORCE_STDERR_LOGGING="1")
+
+
+PRESSES = """import QtQuick
+import QtTest
+Item {
+    id: top
+    width: 400
+    height: 400
+    Subject { id: subject }
+    TestCase {
+        when: windowShown
+        function test_tab() {
+            subject.forceActiveFocus()
+            for (let i = 0; i < 12; ++i) {
+                keyClick(Qt.Key_Tab)
+                console.warn("focus:" + top.Window.window.activeFocusItem.objectName)
+            }
+        }
+    }
+}
+"""
+
+
+def check_tab(runner, source, want):
+    with tempfile.TemporaryDirectory() as folder:
+        with open(os.path.join(folder, "Subject.qml"), "w", encoding="utf-8") as file:
+            file.write(re.sub(r"^(\s+)id: (\w+)$", r'\1id: \2; objectName: "\2"', source, flags=re.M))
+        with open(os.path.join(folder, "tst_tab.qml"), "w", encoding="utf-8") as file:
+            file.write(PRESSES)
+        done = subprocess.run([runner, "-input", folder], capture_output=True, text=True, timeout=40,
+                              env=environment(folder), check=False)
+    output = done.stdout + done.stderr
+    got = list(dict.fromkeys(re.findall(r"focus:(\w*)", output)))
+    return ([] if got == want.split() else [f"want Tab to reach {want.split()}, got {got}"]), output
+
+
+def check(qml, runner, path):
     with open(path, encoding="utf-8") as file:
         source = file.read()
+    tab = re.search(r"^// tab: (.*)$", source, re.M)
+    if tab:
+        return check_tab(runner, source, tab[1])
     said = re.findall(r"^// qt: (.*)$", source, re.M)
     want = sorted(line for line in said if not line.startswith("silent"))
     with tempfile.TemporaryDirectory() as folder:
@@ -57,10 +102,8 @@ def check(qml, path):
         for name in os.listdir(os.path.dirname(path)):
             if re.match(r"[A-Z].*\.qml$", name):
                 shutil.copy(os.path.join(os.path.dirname(path), name), folder)
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_RUNTIME_DIR=folder,
-                   HOME=folder, QT_FORCE_STDERR_LOGGING="1")
         output = subprocess.run([qml, copy], capture_output=True, text=True, timeout=40,
-                                env=env, check=False).stderr
+                                env=environment(folder), check=False).stderr
     got = {f"{kind} {name}" for kind, name in
            re.findall(r'QML (\w+): Binding loop detected for property "([\w.]+)"', output)}
     if "polish() loop" in output:
@@ -76,14 +119,14 @@ def check(qml, path):
 
 
 def main():
-    qml, sample = sys.argv[1:]
+    qml, runner, sample = sys.argv[1:]
     folder = os.path.dirname(sample)
     # A file whose name starts with a capital is a component that the others use.
     names = sorted(name for name in os.listdir(folder) if re.match(r"[a-z].*\.qml$", name))
     assert len(names) > 1, f"no files in {folder}"
     failed = False
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        results = pool.map(lambda name: check(qml, os.path.join(folder, name)), names)
+        results = pool.map(lambda name: check(qml, runner, os.path.join(folder, name)), names)
         for name, (problems, output) in zip(names, results):
             print("FAIL " if problems else "PASS ", name)
             for problem in problems:

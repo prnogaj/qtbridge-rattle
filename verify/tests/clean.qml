@@ -92,7 +92,9 @@ Item {
         MouseArea {
             implicitWidth: 10
             implicitHeight: 10
+            activeFocusOnTab: true
             onClicked: root.grow()
+            Keys.onSpacePressed: root.grow()
         }
     }
     // A Row's first child may read its own place, which follows no sibling.

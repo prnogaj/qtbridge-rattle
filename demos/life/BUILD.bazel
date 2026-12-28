@@ -15,3 +15,10 @@ qml_test(
     check = "tests/life_check.qml",
     program = ":life",
 )
+
+qml_test(
+    name = "board_test",
+    size = "small",
+    check = "tests/board_check.qml",
+    program = ":life",
+)

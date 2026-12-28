@@ -3,7 +3,7 @@
 A program's QML is checked before it runs, in two layers:
 
 1. **Types.** A program's backend objects are singletons of its QML module, and [scripts/qmltypes.py](../scripts/qmltypes.py) writes their types from the `qobject!` and `gadget!` declarations ([Singletons](qt-crate.md#singletons)). qmllint then checks each use of the backend, such as a misspelt property or a gadget's field.
-2. **Dependencies.** Verify, a qmllint plugin in [verify/](../verify), checks what the properties of a file depend on. Its first check finds binding loops.
+2. **Dependencies.** Verify, a qmllint plugin in [verify/](../verify), checks what the properties of a file depend on. It finds binding loops, and input that Tab can't reach or can't leave.
 
 [scripts/lint_qml.sh](../scripts/lint_qml.sh) builds Verify with Bazel and runs qmllint with it over the repo's QML; any warning fails it. `bazel test //verify/...` checks the plugin against the files in [verify/tests](../verify/tests).
 
@@ -78,6 +78,23 @@ These parts of the graph are missing, so a loop through them goes unreported:
 `bazel test //verify:qt_test` runs the same test files in Qt and checks which loops Qt itself reports. Qt says so only when a binding runs again while it runs, and most loops rest at a value where nothing does. So the test adds a nudge to each binding that reads something, and changes it a few times. Each file's `// qt:` lines say what Qt reports then.
 
 Verify and Qt agree on every loop made of bindings and anchors, and Qt reports nothing in `clean.qml`. They differ on loops through a Row, a Column or a layout. Those take their new sizes when they are next laid out, so no binding runs inside itself and Qt mostly stays silent. The values still feed back: `width: row.width / 2 + 64` in a Row settles at 128, not 64. One report isn't a loop in Qt: a Column refuses a child with `anchors.fill` ("Column will not function"), which is a fault of its own.
+
+## Focus
+
+Two checks look at the keyboard. Their rules are what Qt does when Tab is pressed, which `qt_test` checks: a file's `// tab:` line gives the ids that Tab gets to.
+
+`Plugin.Verify.unreachable` reports what a user can click or type in, but not reach with Tab:
+
+- a control whose `focusPolicy` is `Qt.NoFocus` or `Qt.ClickFocus`, or with `activeFocusOnTab: false`;
+- a TextInput or TextEdit without `activeFocusOnTab: true`, which they need and a TextField doesn't;
+- a MouseArea or TapHandler that handles clicks, when neither it nor anything it is in takes Tab.
+
+`Plugin.Verify.focus-trap` reports what Tab gets to and can't leave:
+
+- a TextArea, or a TextEdit that takes Tab: it types the Tab. `KeyNavigation.tab` lets it out only with `KeyNavigation.priority: KeyNavigation.BeforeItem`;
+- a ring of `KeyNavigation.tab` that leaves out something else that takes Tab.
+
+They look at the source only. They don't know what is visible or enabled, whether a key handler does what a click does, or whether a `Shortcut` makes up for a control that refuses focus. When it does, disable the warning on that line, with the reason.
 
 ## Using it elsewhere
 

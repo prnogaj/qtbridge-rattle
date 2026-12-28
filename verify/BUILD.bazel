@@ -69,7 +69,11 @@ sh_test(
     srcs = ["tests/qt_test.py"],
     args = [
         "$(rootpath @qt6//:qml)",
+        "$(rootpath @qt6//:qmltestrunner)",
         "$(rootpath tests/clean.qml)",
     ],
-    data = ["@qt6//:qml"] + glob(["tests/*.qml"]),
+    data = [
+        "@qt6//:qml",
+        "@qt6//:qmltestrunner",
+    ] + glob(["tests/*.qml"]),
 )

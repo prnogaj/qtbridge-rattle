@@ -63,7 +63,7 @@ failed=0
 check() {
   local name=$1 qml=$2 program=$3
   echo "--- $name"
-  if ! QT_QPA_PLATFORM=offscreen RB_LOAD_QML="$src/$qml" "$program" 2>&1 | sed 's/^qml: /  /'; then
+  if ! QT_QPA_PLATFORM=offscreen RB_LOAD_QML="$src/$qml" timeout 60 "$program" 2>&1 | sed 's/^qml: /  /'; then
     failed=1
   fi
 }

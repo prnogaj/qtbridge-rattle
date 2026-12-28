@@ -72,7 +72,7 @@ An `sh_test` that runs `program` offscreen with `check` in place of its own QML 
 - `QT6_DIR`, the Qt installation, as `~/Qt/6.12.1/gcc_64`. `scripts/setup_bazel.sh` writes it into `user.bazelrc` as `--repo_env=QT6_DIR=...`.
 - With no `QT6_DIR`, the `qtpaths6` or `qtpaths` on `PATH`: the system's Qt.
 
-`@qt6//:qt` gives the headers and links Core, Gui, Network, OpenGL, Qml, QmlModels and Quick, with an rpath to a Qt that isn't the system's. `@qt6//:qt_private` adds the private headers that the bridge's runtime needs, and `@qt6//:rcc` is the resource compiler. `@qt6//:moc`, `@qt6//:qmllint` and `@qt6//:qml` are those tools, and `@qt6//:qml_compiler` adds QtQmlCompiler, which [verify/](../verify)'s qmllint plugin builds on.
+`@qt6//:qt` gives the headers and links Core, Gui, Network, OpenGL, Qml, QmlModels and Quick, with an rpath to a Qt that isn't the system's. `@qt6//:qt_private` adds the private headers that the bridge's runtime needs, and `@qt6//:rcc` is the resource compiler. `@qt6//:moc`, `@qt6//:qmllint`, `@qt6//:qml` and `@qt6//:qmltestrunner` are those tools, and `@qt6//:qml_compiler` adds QtQmlCompiler, which [verify/](../verify)'s qmllint plugin builds on.
 
 To change Qt, run `scripts/setup_bazel.sh` again, as `QT6_DIR=~/Qt/6.13.0/gcc_64 scripts/setup_bazel.sh`.
 
