@@ -1,5 +1,5 @@
 //! hello in Rattle. The program owns main(): `qobject!` declares what QML sees of `Hello`, main
-//! exposes one as `hello`, then shows qml/Main.qml, which the build put into the program.
+//! exposes one as the singleton `Hello`, then shows qml/Main.qml, which the build put into the program.
 
 #![dialect(Rust)]
 
@@ -10,7 +10,7 @@ struct Hello {
 }
 
 qt::qobject! {
-    Hello {
+    singleton Hello {
         properties { clicks: i64, backend: String }
         signals { milestone(clicks: i64) }
         methods { click(), reset() }
@@ -42,7 +42,7 @@ impl Hello {
 
 fn main() -> u8 {
     let app = App::new();
-    Hello { clicks: 0 }.into_object().expose("hello");
+    Hello { clicks: 0 }.expose();
     if !app.load_module("hello") {
         return 1;
     }

@@ -57,9 +57,42 @@ Each member's name is its own: a name in both `properties` and `writable`, or a 
 |---|---|
 | `Counter::class()` | The `Class` that QML sees. Make it once, then make each object with its `create(value)`. |
 | `counter.into_object()` | One object of a class of its own: `Counter { .. }.into_object()`. |
+| `counter.expose()` | With `singleton Counter { .. }` only: makes the one object and exposes it to QML as the singleton `Counter`, as below. It gives the `Object`. |
 | `Counter::changed(this, "count")` | Tells QML that a property changed, by its name in Rattle, so bindings that use it read it again. A name that isn't a property's panics. |
 | `Counter::changed_all(this)` | Tells QML that every property changed. |
 | `Counter::wrapped(this, count)` | Emits a signal. There is one of these for each signal. |
+
+### Singletons
+
+A program hands QML its objects as singletons of its QML module. `singleton` before the type's name declares one, named after the type, and `counter.expose()` makes it. Call that in `main`, before `load_module`:
+
+```rust
+qt::qobject! {
+    singleton Counter {
+        properties { count: i64 }
+    }
+}
+
+fn main() -> u8 {
+    let app = qt::App::new();
+    Counter { count: 0 }.expose();
+    if !app.load_module("counter") {
+        return 1;
+    }
+    app.run()
+}
+```
+
+QML that imports the module sees the object by its type's name. A check that `RB_LOAD_QML` loads imports the module too:
+
+```qml
+import QtQuick
+import counter
+
+Text { text: "Counted " + Counter.count }
+```
+
+[scripts/lint_qml.sh](../scripts/lint_qml.sh) gives qmllint the types of each program's singletons and gadgets, which [scripts/qmltypes.py](../scripts/qmltypes.py) reads from the `qobject!` and `gadget!` declarations in its `src/`. So qmllint checks each use of them, such as a misspelt property. A name is exposed once, before the first load, and starts with a capital letter, as types do. Other objects reach QML through properties and results of type `Object`.
 
 A setter decides whether to notify, as `set_name` in [getting started](getting-started.md#your-first-program) does: notify only when the value really changed, or QML's bindings run in a loop.
 
@@ -193,7 +226,7 @@ fn render(&mut self, this: &Object, width: i64, height: i64) {
 
 ```qml
 Image {
-    source: "image://rattle/render?" + tracer.frame
+    source: "image://rattle/render?" + Tracer.frame
     cache: false
 }
 ```
@@ -205,7 +238,7 @@ The part after `?` is ignored by the bridge. Changing it makes QML load the pict
 The bridge keeps these rules, and aborts with a message when a program breaks one. [Troubleshooting](troubleshooting.md) lists the messages.
 
 - **Threads.** As above.
-- **Re-entrancy.** QML never calls an object while one of its methods runs, so `&mut self` in a method is never aliased. What a method notifies or emits reaches QML right after the method returns. `expose` and `App::load` run QML at once, so calling them from inside a method aborts.
+- **Re-entrancy.** QML never calls an object while one of its methods runs, so `&mut self` in a method is never aliased. What a method notifies or emits reaches QML right after the method returns. `App::load` runs QML at once, so calling it from inside a method aborts, and so does `expose`, which comes before loading.
 - **Lifetime.** Objects and models live until the process exits. QML's collector never takes them, so QML can't hold a dangling one.
 - **Panics.** A panic aborts the process, as every Rattle panic does, also inside a method that QML called.
 
@@ -237,8 +270,10 @@ impl qt::QObject for Hello {
 let class = qt::Class::new("Hello");
 class.property("int clicks");
 class.method("void click()");
-class.create(Hello { clicks: 0 }).expose("hello");
+class.create(Hello { clicks: 0 }).expose("Hello");
 ```
+
+An object exposed by hand like this is the singleton `Hello` at run time, but has no declaration, so qmllint doesn't know its type.
 
 - `Class::new(name)`, then `property("int count")`, `writable("bool wrap")`, `signal("settled(int generation, int period)")` and `method("void place(string pattern)")`. Each gives its id. The first `create` seals the class.
 - `QObject`: `read`, `write` (optional) and `invoke`. `Args` reads arguments by position (`int(0)`, `string(1)`), and `Ret` takes a result.

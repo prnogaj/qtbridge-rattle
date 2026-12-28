@@ -77,7 +77,7 @@ This keeps three promises:
 2. A thread can notify without touching Qt objects that belong to the GUI thread.
 3. QML runs on Qt's stack, never on the small stack that Rattle lends to the C code it calls.
 
-The calls that would run QML at once, `rb_expose`, `rb_app_load` and `rb_app_exec`, abort when made from inside a callback, so the first promise can't be broken by accident.
+The calls that would run QML at once, `rb_app_load` and `rb_app_exec`, abort when made from inside a callback, so the first promise can't be broken by accident. So does `rb_expose`, which has to come before them.
 
 ## Models
 
@@ -109,4 +109,4 @@ Only `bazel test //...`, with Rattle's compiler, shows that Rattle accepts the c
 
 - **...a C++ host that calls into Rattle?** The first version had one. With Rattle owning `main`, a program is one Rattle binary, and is built and run like any other.
 - **...generating C++ with moc?** Rattle has no build scripts or procedural macros to drive it. Signature strings need nothing but `macro_rules!`.
-- **...context properties, when Qt suggests required properties?** They need nothing in the QML's root item, so a check can replace a program's QML and use the same objects. Required properties are a possible addition.
+- **...singletons, and not context properties or required properties?** `rb_expose` records each object, and the first `rb_app_load` registers it with `qmlRegisterSingletonInstance` in the module whose URL it loads. Unlike a context property, a singleton has a type that qmllint can know: [scripts/qmltypes.py](../scripts/qmltypes.py) writes it from the `qobject!` declarations, as Qt's `qmltyperegistrar` does from moc's output. Unlike required properties, a singleton needs nothing in the QML's root item, so a check can replace a program's QML and use the same objects, and every file of the module reaches it without passing it down.

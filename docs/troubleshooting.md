@@ -17,6 +17,10 @@ The bridge aborts with `rattlebridge: <what>: '<detail>'` when a program breaks 
 | `called before rb_app_init: 'rb_object_new'` | An object or model was made before the `App`. | Make the `App` first in `main`. |
 | `must be called on the GUI thread: 'rb_object_new'` | An object, a model, `expose` or `App::load` was made or called on another thread. | Make objects on the GUI thread. Send `Object` to workers, and notify from there. |
 | `cannot be called from inside a callback: 'rb_expose'` | `expose` or `App::load` was called from inside a method that QML called. | Expose objects in `main`, before loading the QML. To hand QML a new object later, return it from a method or a property. |
+| `exposed name doesn't start with a capital letter: 'hello'` | `expose` with a name that can't be a QML singleton's. Singletons are types, whose names start with a capital letter. | Name it as a type, `Hello`. `qobject!`'s `singleton` form names it after the struct. |
+| `name exposed twice: 'Hello'` | Two objects exposed under one name. | Give each its own name, or expose one and hand QML the other through a property. |
+| `exposed after rb_app_load: 'Hello'` | `expose` after `App::load` or `load_module`. The QML that would use the object is already loaded. | Expose every object in `main`, before loading. To hand QML a new object later, return it from a method or a property. |
+| `exposed objects need a module's URL, qrc:/qt/qml/<uri>/<file>: 'main.qml'` | The first `App::load` loaded a file outside a QML module while objects were exposed, so they have no module to join. | Load with `load_module`, or a `qrc:/qt/qml/<uri>/..` URL. |
 | `the application has finished: 'rb_app_init'` | `App::new`, `load`, `run` or `expose` after `run()` returned. | Make one `App`, and end `main` after `run()`. |
 | `roles are fixed once QML has used the model` | A role was added after QML read the model. | Declare roles when making the model, as `list_model!` does. |
 | `image data is too short`, `image is larger than 32768 pixels a side` | `publish_image` with fewer than `width * height * 3` bytes, or a huge picture. | Check the sizes. |
@@ -36,7 +40,7 @@ A program's own panics end with SIGILL, as every Rattle panic does. `Counter::ch
   - `module "common" is not installed`: the QML imports a module that isn't linked in. Add its `qml_module` to `cc_deps`.
   - `No such file or directory` for `qrc:/qt/qml/<uri>/Main.qml`: `load_module` was given another URI than the module's. The default URI is the package's last folder.
   - A QML error in `Main.qml`, with its line.
-- `ReferenceError: hello is not defined`: the object wasn't exposed under that name, or was exposed after loading.
+- `ReferenceError: Hello is not defined`: the QML file doesn't `import` the program's module, as `import hello`, or no object was exposed under that name. Checks that `RB_LOAD_QML` loads import it too.
 - Under WSL, `Could not load the Qt platform plugin "xcb"`: install `libxcb-cursor0`, or use WSLg's Wayland with `QT_QPA_PLATFORM=wayland`.
 
 ## The program crashes

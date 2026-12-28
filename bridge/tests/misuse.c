@@ -93,7 +93,7 @@ static void invoke_probe(void *ctx, uint32_t method, const rb_args *args, rb_ret
         rb_emit(probe, 0, pushed);
         return;
     }
-    if (!strcmp(mode, "init-after-exec"))
+    if (!strcmp(mode, "init-after-exec") || !strcmp(mode, "expose-after-load"))
         return; /* misuse.qml quits next, and main() goes on */
     if (!strcmp(mode, "clamp")) {
         const int64_t seen = rb_arg_int(args, 0), row = rb_arg_int(args, 2);
@@ -129,7 +129,7 @@ static void invoke_probe(void *ctx, uint32_t method, const rb_args *args, rb_ret
     } else if (!strcmp(mode, "gadget-arg")) {
         rb_arg_gadget(args, 0);
     } else if (!strcmp(mode, "expose-in-callback")) {
-        rb_expose(S("again"), probe);
+        rb_expose(S("Again"), probe);
     } else if (!strcmp(mode, "load-in-callback")) {
         rb_app_load(S("qrc:/nothing.qml"));
     } else if (!strcmp(mode, "bad-notify")) {
@@ -189,11 +189,26 @@ int main(void)
     probe = rb_object_new(probe_class, NULL);
     rows = rb_model_new(NULL, count_rows, read_row, NULL);
     rb_model_role(rows, S("number"));
-    rb_expose(S("probe"), probe);
-    rb_expose(S("rows"), rows);
-    /* misuse_test.sh sets RB_LOAD_QML to misuse.qml, which calls probe.run(). */
-    if (!rb_app_load(S("misuse.qml")))
+    if (!strcmp(mode, "expose-lowercase"))
+        rb_expose(S("probe"), probe);
+    rb_expose(S("Probe"), probe);
+    if (!strcmp(mode, "expose-twice"))
+        rb_expose(S("Probe"), rows);
+    rb_expose(S("Rows"), rows);
+    if (!strcmp(mode, "expose-no-module")) {
+        rb_app_load(S("misuse.qml"));
+        printf("the bridge let '%s' through\n", mode);
+        return 3;
+    }
+    /* The singletons join the module "misuse". misuse_test.sh sets RB_LOAD_QML to misuse.qml,
+     * which imports it and calls Probe.run(). */
+    if (!rb_app_load(S("qrc:/qt/qml/misuse/Main.qml")))
         return 2;
+    if (!strcmp(mode, "expose-after-load")) {
+        rb_expose(S("Late"), probe);
+        printf("the bridge let '%s' through\n", mode);
+        return 3;
+    }
     const int status = rb_app_exec();
     if (!strcmp(mode, "init-after-exec")) {
         rb_app_init();

@@ -11,7 +11,7 @@ The reference is [docs/qt-crate.md](../../../docs/qt-crate.md), and the macros a
 
 ```rust
 qt::qobject! {
-    Tracer {
+    singleton Tracer {
         properties { busy: bool, image_width as imageWidth: i64 }
         writable { wrap: bool => set_wrap }
         signals { finished(scene: String, seconds: f64) }
@@ -32,7 +32,7 @@ Sections are optional, but present ones come in this order: properties, writable
 - Types: `bool`, `i64`/`i32` (QML int, 32 bits, clamped), `f64`, `String`, structs made gadgets with `gadget!` (below), and, for properties and results only, `Object` and `Model`.
 - `rust_name as qmlName` for camelCase in QML.
 - After changing state that a getter reads, call `Tracer::changed(this, "rust_name")` (Rattle's name, not QML's) or `Tracer::changed_all(this)`. A setter notifies only if the value really changed.
-- One object: `Tracer { .. }.into_object().expose("tracer")` in `main`, before `load_module`. Several of one class: `let class = Tracer::class();` then `class.create(value)` for each, and give them to QML through `Object` properties or method results.
+- One object: declare `qt::qobject! { singleton Tracer { .. } }`, then `Tracer { .. }.expose()` in `main`, before `load_module`. QML imports the module (`import tracer`) and uses `Tracer.busy`; qmllint knows its type from the declaration. Several of one class: `let class = Tracer::class();` then `class.create(value)` for each, and give them to QML through `Object` properties or method results.
 
 ## gadget!
 

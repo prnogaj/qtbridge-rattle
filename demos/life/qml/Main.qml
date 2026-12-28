@@ -2,8 +2,9 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import common
+import life
 
-// Conway's Game of Life. The rules run in Rattle (`life`, from src/main.rt); this file only draws.
+// Conway's Game of Life. The rules run in Rattle (`Life`, from src/main.rt); this file only draws.
 Window {
     id: root
 
@@ -15,10 +16,10 @@ Window {
     property bool fitted: false
 
     function record() {
-        if (life.generation === 0)
-            history = [life.population];
+        if (Life.generation === 0)
+            history = [Life.population];
         else
-            history = history.concat([life.population]).slice(-160);
+            history = history.concat([Life.population]).slice(-160);
     }
 
     function showToast(message: string, tint: color) {
@@ -44,8 +45,8 @@ Window {
             if (root.fitted || board.width < 120 || board.height < 120)
                 return;
             root.fitted = true;
-            life.resize(Math.floor(board.width / 15), Math.floor(board.height / 15));
-            life.place("gun");
+            Life.resize(Math.floor(board.width / 15), Math.floor(board.height / 15));
+            Life.place("gun");
             root.record();
             if (Qt.application.arguments.indexOf("--autoplay") >= 0)
                 root.playing = true;
@@ -53,13 +54,13 @@ Window {
     }
 
     Connections {
-        target: life
+        target: Life
 
         function onGenerationChanged() {
             root.record();
         }
         function onPopulationChanged() {
-            if (life.generation === 0)
+            if (Life.generation === 0)
                 root.record();
         }
         function onExtinct(generation) {
@@ -77,7 +78,7 @@ Window {
         interval: 1000 / speed.value
         running: root.playing
         repeat: true
-        onTriggered: life.step()
+        onTriggered: Life.step()
     }
 
     Timer {
@@ -97,18 +98,18 @@ Window {
         sequence: "S"
         onActivated: {
             root.playing = false;
-            life.step();
+            Life.step();
         }
     }
     Shortcut {
         sequence: "R"
-        onActivated: life.randomize(density.value / 100)
+        onActivated: Life.randomize(density.value / 100)
     }
     Shortcut {
         sequence: "C"
         onActivated: {
             root.playing = false;
-            life.clear();
+            Life.clear();
         }
     }
 
@@ -196,24 +197,24 @@ Window {
 
                 StatCard {
                     label: "Generation"
-                    value: life.generation
+                    value: Life.generation
                     Layout.fillWidth: true
                 }
                 StatCard {
                     label: "Population"
-                    value: life.population
+                    value: Life.population
                     accent: Theme.sky
                     Layout.fillWidth: true
                 }
                 StatCard {
                     label: "Births"
-                    value: life.births
+                    value: Life.births
                     accent: Theme.mint
                     Layout.fillWidth: true
                 }
                 StatCard {
                     label: "Deaths"
-                    value: life.deaths
+                    value: Life.deaths
                     accent: Theme.rose
                     Layout.fillWidth: true
                 }
@@ -254,14 +255,14 @@ Window {
                     text: "Step"
                     onClicked: {
                         root.playing = false;
-                        life.step();
+                        Life.step();
                     }
                 }
                 PillButton {
                     text: "Clear"
                     onClicked: {
                         root.playing = false;
-                        life.clear();
+                        Life.clear();
                     }
                 }
             }
@@ -307,13 +308,13 @@ Window {
 
                         PillButton {
                             text: "Randomize"
-                            onClicked: life.randomize(density.value / 100)
+                            onClicked: Life.randomize(density.value / 100)
                         }
                         PillButton {
-                            text: life.wrap ? "Edges wrap" : "Edges are walls"
-                            checked: life.wrap
+                            text: Life.wrap ? "Edges wrap" : "Edges are walls"
+                            checked: Life.wrap
                             accent: Theme.sky
-                            onClicked: life.wrap = !life.wrap
+                            onClicked: Life.wrap = !Life.wrap
                         }
                     }
                 }
@@ -335,7 +336,7 @@ Window {
 
                         text: modelData[0]
                         implicitHeight: 34
-                        onClicked: life.place(modelData[1])
+                        onClicked: Life.place(modelData[1])
                     }
                 }
             }
@@ -345,7 +346,7 @@ Window {
             }
 
             Text {
-                text: life.columns + " × " + life.rows + " cells · click or drag to draw\n"
+                text: Life.columns + " × " + Life.rows + " cells · click or drag to draw\n"
                       + "Space play · S step · R randomize · C clear"
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap

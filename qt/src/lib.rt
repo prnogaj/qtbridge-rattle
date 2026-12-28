@@ -1,12 +1,13 @@
 //! qt: Qt Quick for Rattle programs, over the bridge's C ABI (bridge/include/rattlebridge.h).
 //!
 //! A program says what QML sees of a type with `qobject!`, makes an object of it, exposes the
-//! object to QML by name, and runs the QML module that `rattle_qt_app` built into it:
+//! object to QML as a singleton of its QML module, and runs the module that `rattle_qt_app` built
+//! into it. QML that imports the module, as `import hello`, sees the object as `Hello`:
 //!
 //!     struct Hello { clicks: i64 }
 //!
 //!     qt::qobject! {
-//!         Hello {
+//!         singleton Hello {
 //!             properties { clicks: i64 }
 //!             methods { click() }
 //!         }
@@ -23,7 +24,7 @@
 //!
 //!     fn main() -> u8 {
 //!         let app = qt::App::new();
-//!         Hello { clicks: 0 }.into_object().expose("hello");
+//!         Hello { clicks: 0 }.expose();
 //!         if !app.load_module("hello") {
 //!             return 1;
 //!         }
@@ -41,8 +42,10 @@
 //!   from there; QML hears of it on the GUI thread. Objects, models and `expose` belong to the
 //!   GUI thread.
 //! - Re-entrancy. QML never calls an object while one of its methods runs: what a method
-//!   notifies or emits reaches QML after the method returns. `expose` and `App::load` run QML at
-//!   once, so they can't be called from inside a method.
+//!   notifies or emits reaches QML after the method returns. `App::load` runs QML at once, so it
+//!   can't be called from inside a method.
+//! - Exposing. `expose` comes before the first `App::load`, once for each name, and a name starts
+//!   with a capital letter, as QML's types do.
 //! - Lifetime. Objects and models live until the process exits. QML's collector never takes
 //!   them.
 //! - Panics. A panic, in a method or anywhere, aborts the process, as Rattle's panics do.
@@ -231,8 +234,10 @@ unsafe impl Send for Object {}
 unsafe impl Sync for Object {}
 
 impl Object {
-    /// Makes the object a global of the QML engine, under `name`. Call it on the GUI thread,
-    /// before loading the QML that uses it.
+    /// Makes the object a singleton of the QML module that `App::load_module` loads, under `name`,
+    /// which starts with a capital letter. Call it on the GUI thread, before loading the QML that
+    /// uses it. `qobject!`'s `singleton` form does this, and also tells the tools, such as
+    /// qmllint, the singleton's type: one exposed here by hand has no type for them.
     pub fn expose(&self, name: &str) {
         rb_expose(name.as_bytes(), self.raw);
     }
@@ -752,12 +757,33 @@ pub fn now() -> f64 {
 /// `name as qmlName` gives a property, signal or method another name in QML, such as one in
 /// camelCase. Types are Rattle's, which `QmlType` names for QML: bool, i64 or i32, f64, String,
 /// Object or Model, and structs that `gadget!` declares. A method with no `->` is void.
+///
+/// `singleton Counter { .. }` also writes `counter.expose()`, which makes the one object of the
+/// class and exposes it as the singleton `Counter` of the program's QML module. QML that imports
+/// the module sees it by that name, as `Counter.count`, and the build tells qmllint its type,
+/// from this declaration.
 #[macro_export]
 macro_rules! qobject {
     (@name $name:ident) => { stringify!($name) };
     (@name $name:ident $qml:ident) => { stringify!($qml) };
     (@returns) => { "void" };
     (@returns $ret:ty) => { <$ret as $crate::QmlType>::qml_type() };
+
+    (
+        singleton $ty:ident { $( $body:tt )* }
+    ) => {
+        $crate::qobject! { $ty { $( $body )* } }
+
+        impl $ty {
+            /// Makes the one object of this class and exposes it to QML as the singleton named
+            /// after the type. Call it in `main`, before loading the QML.
+            pub fn expose(self) -> $crate::Object {
+                let object = self.into_object();
+                object.expose(stringify!($ty));
+                object
+            }
+        }
+    };
 
     (
         $ty:ident {

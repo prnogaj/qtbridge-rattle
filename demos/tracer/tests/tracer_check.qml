@@ -1,4 +1,5 @@
 import QtQml
+import tracer
 
 // Checks a build of the tracer through the bridge: a render returns at once and runs in passes on a
 // worker thread, a newer render or cancel() stops an older one, and finished() ends the last.
@@ -25,17 +26,17 @@ QtObject {
         const job = finishes[0];
         check(job.scene === "room" && job.renderer === "fast", "finished(Render) names the scene and the renderer");
         check(job.width === 160 && job.height === 90 && job.seconds >= 0, "and the size and the time");
-        check(!tracer.busy && tracer.status === "Done", "the tracer is idle again");
-        check(tracer.passes === 4 && tracer.pass === 4, "after its fourth pass");
-        check(tracer.imageWidth === 160 && tracer.imageHeight === 90, "whose picture has the full size");
-        check(tracer.frame === root.firstFrame + 4, "each pass is a frame, after the one render() gave");
-        check(tracer.seconds === job.seconds && tracer.seconds > 0, "seconds is the render's time");
+        check(!Tracer.busy && Tracer.status === "Done", "the tracer is idle again");
+        check(Tracer.passes === 4 && Tracer.pass === 4, "after its fourth pass");
+        check(Tracer.imageWidth === 160 && Tracer.imageHeight === 90, "whose picture has the full size");
+        check(Tracer.frame === root.firstFrame + 4, "each pass is a frame, after the one render() gave");
+        check(Tracer.seconds === job.seconds && Tracer.seconds > 0, "seconds is the render's time");
         console.log(failures ? failures + " FAILED" : "ALL PASSED");
         Qt.exit(failures ? 1 : 0);
     }
 
     property Connections listener: Connections {
-        target: tracer
+        target: Tracer
         // `render` is a Render gadget. Its fields are copied out: it belongs to the signal.
         function onFinished(render) {
             root.finishes.push({ scene: render.scene, renderer: render.renderer, width: render.width,
@@ -60,14 +61,14 @@ QtObject {
     }
 
     Component.onCompleted: {
-        check(!tracer.busy && tracer.status === "Ready", "the tracer starts idle");
-        check(tracer.examplesDir.length > 0, "examplesDir names a folder");
-        check(tracer.render("room", "fast", 8, 8) === tracer.frame && !tracer.busy, "a size below 16 x 9 is refused");
-        const before = tracer.frame;
-        check(tracer.render("room", "plain", 160, 90) === before, "render() gives the frame before its first pass");
-        check(tracer.busy && tracer.pass === 0, "render() returns at once, busy");
-        tracer.cancel();
-        check(!tracer.busy && tracer.status === "Cancelled", "cancel() stops it");
-        firstFrame = tracer.render("room", "fast", 160, 90);
+        check(!Tracer.busy && Tracer.status === "Ready", "the tracer starts idle");
+        check(Tracer.examplesDir.length > 0, "examplesDir names a folder");
+        check(Tracer.render("room", "fast", 8, 8) === Tracer.frame && !Tracer.busy, "a size below 16 x 9 is refused");
+        const before = Tracer.frame;
+        check(Tracer.render("room", "plain", 160, 90) === before, "render() gives the frame before its first pass");
+        check(Tracer.busy && Tracer.pass === 0, "render() returns at once, busy");
+        Tracer.cancel();
+        check(!Tracer.busy && Tracer.status === "Cancelled", "cancel() stops it");
+        firstFrame = Tracer.render("room", "fast", 160, 90);
     }
 }

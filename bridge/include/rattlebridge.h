@@ -11,7 +11,10 @@
  *     uint32_t gen  = rb_class_property(c, S("int generation"), false);
  *     uint32_t step = rb_class_method(c, S("void step()"));
  *     rb_class_handlers(c, read, write, invoke, drop);
- *     rb_expose(S("life"), rb_object_new(c, state));
+ *     rb_expose(S("Life"), rb_object_new(c, state));
+ *
+ * QML that imports the program's module, as `import life`, then sees the object
+ * as the singleton `Life`.
  *
  * Types in signatures: void bool int double string object, and the names of
  * gadgets, the structs QML holds by value (see "Gadgets" below). An object can be
@@ -32,8 +35,8 @@
  * time.
  *
  * Re-entrancy. QML never calls a backend while one of its callbacks runs. To keep
- * it so, the calls that run QML at once (rb_expose, rb_app_load, rb_app_exec)
- * abort when made from inside a callback.
+ * it so, the calls that run QML at once (rb_app_load, rb_app_exec) abort when
+ * made from inside a callback, and so does rb_expose, which comes before them.
  *
  * Lifetime. Objects and models live until the process exits. Their `drop`
  * callbacks run only if Qt deletes them, which an application made with
@@ -90,7 +93,9 @@ void rb_class_handlers(rb_class *cls, rb_read_fn read, rb_write_fn write, rb_inv
 /* The class is sealed by its first object. Qt owns the object; `drop(ctx)` runs when it dies. */
 rb_object *rb_object_new(rb_class *cls, void *ctx);
 
-/* Makes the object a context property of the QML engine, under `name`. */
+/* Makes the object a singleton of the QML module that the first rb_app_load loads, under `name`:
+ * a URL qrc:/qt/qml/<uri, dots as slashes>/<file> names the module <uri>. The name starts with a
+ * capital letter, as QML's types do, and is exposed once. Call it before rb_app_load. */
 void rb_expose(const uint8_t *name, size_t name_len, rb_object *obj);
 
 void rb_notify(rb_object *obj, uint32_t property);
@@ -185,7 +190,7 @@ double rb_now(void);
  * The program's main() runs the application:
  *
  *     rb_app_init();
- *     rb_expose(S("life"), ...);        // classes, objects, models
+ *     rb_expose(S("Life"), ...);        // classes, objects, models
  *     if (!rb_app_load(S("qrc:/qt/qml/life/Main.qml"))) return 1;
  *     return rb_app_exec();
  *
@@ -205,7 +210,9 @@ double rb_now(void);
 void rb_app_init(void);
 
 /* Loads QML from a URL, such as "qrc:/qt/qml/<module>/Main.qml" for a qml_module built into the
- * program, or from a file path. Returns whether it made a window or other root object. */
+ * program, or from a file path. Returns whether it made a window or other root object. The first
+ * call makes the exposed objects singletons of the URL's module, which it needs to be a module's
+ * if anything was exposed. */
 bool rb_app_load(const uint8_t *url, size_t url_len);
 
 /* Runs the event loop until the last window closes, and returns the exit status. */

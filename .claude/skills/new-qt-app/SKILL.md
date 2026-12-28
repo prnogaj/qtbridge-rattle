@@ -47,7 +47,7 @@ use qt::{App, Object};
 struct Thing { /* state */ }
 
 qt::qobject! {
-    Thing {
+    singleton Thing {
         properties { /* read-only */ }
         writable { /* name: Ty => setter */ }
         signals { /* name(arg: Ty) */ }
@@ -59,7 +59,7 @@ impl Thing { /* a getter per property, a setter per writable, a fn per method */
 
 fn main() -> u8 {
     let app = App::new();
-    Thing { /* .. */ }.into_object().expose("thing");
+    Thing { /* .. */ }.expose();
     if !app.load_module("<name>") {
         return 1;
     }
@@ -69,7 +69,7 @@ fn main() -> u8 {
 
 Use the `/qobject-class` skill for the class itself.
 
-**qml/Main.qml**: a `Window` or `ApplicationWindow` with `id: root` and `visible: true` that uses the exposed object by name (`thing.count`, `thing.doIt()`, `Connections { target: thing; function onSomething(..) {} }`). Refer to its own items through ids (`root.playing`), and put `pragma ComponentBehavior: Bound` at the top of a file whose delegates reach outer ids. Interactive items need keyboard focus and an accessible name: use Qt Quick Controls, or the `common` ones. Look at [apps/hello/qml/Main.qml](../../../apps/hello/qml/Main.qml) for a small one and [demos/life/qml/Main.qml](../../../demos/life/qml/Main.qml) for a full one.
+**qml/Main.qml**: a `Window` or `ApplicationWindow` with `id: root` and `visible: true` that imports its own module (`import <name>`) and uses the exposed singleton by its type's name (`Thing.count`, `Thing.doIt()`, `Connections { target: Thing; function onSomething(..) {} }`). The check imports the module too. Refer to its own items through ids (`root.playing`), and put `pragma ComponentBehavior: Bound` at the top of a file whose delegates reach outer ids. Interactive items need keyboard focus and an accessible name: use Qt Quick Controls, or the `common` ones. Look at [apps/hello/qml/Main.qml](../../../apps/hello/qml/Main.qml) for a small one and [demos/life/qml/Main.qml](../../../demos/life/qml/Main.qml) for a full one.
 
 **tests/<name>_check.qml**: QML that drives the object in place of `Main.qml`, and ends with `Qt.exit(0)` to pass or `Qt.exit(1)` to fail. Copy the `check()` helper from [apps/hello/tests/hello_check.qml](../../../apps/hello/tests/hello_check.qml). Check every property, writable, signal and method. For asynchronous work, wait with `Connections` and a `Timer` as [demos/tracer/tests/tracer_check.qml](../../../demos/tracer/tests/tracer_check.qml) does, with a timeout that fails.
 

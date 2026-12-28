@@ -21,7 +21,7 @@ struct Life {
 }
 
 qt::qobject! {
-    Life {
+    singleton Life {
         properties {
             columns: i64,
             rows: i64,
@@ -179,7 +179,7 @@ fn main() -> u8 {
     let world = Rc::new(RefCell::new(World::new(64, 40)));
     world.borrow_mut().place("gun");
     let cells = Cells { world: world.clone() }.into_model();
-    Life { world, cells }.into_object().expose("life");
+    Life { world, cells }.expose();
     if !app.load_module("life") {
         return 1;
     }

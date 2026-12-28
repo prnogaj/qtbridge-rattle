@@ -33,6 +33,10 @@ expect() {
 
 expect clamp 0 "QML read 2147483647, and 2147483647 from a row"
 expect expose-in-callback abort "cannot be called from inside a callback: 'rb_expose'"
+expect expose-lowercase abort "exposed name doesn't start with a capital letter: 'probe'"
+expect expose-twice abort "name exposed twice: 'Probe'"
+expect expose-no-module abort "exposed objects need a module's URL, qrc:/qt/qml/<uri>/<file>: 'misuse.qml'"
+expect expose-after-load abort "exposed after rb_app_load: 'Late'"
 expect load-in-callback abort "cannot be called from inside a callback: 'rb_app_load'"
 expect bad-notify abort "no such property: 'Probe'"
 expect bad-signal abort "no such signal: 'Probe'"

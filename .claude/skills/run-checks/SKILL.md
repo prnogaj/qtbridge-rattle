@@ -27,7 +27,7 @@ Is Rattle's compiler there? `test -x third_party/rattle/build/rattle`. Without i
 - **SIGILL**: a Rattle panic (in the rustc build, a Rust panic with a message).
 - **SIGSEGV in Qt at start of a Rattle build**: stack too small; see `foreign_stack` in [docs/bazel.md](../../../docs/bazel.md).
 - **A check times out**: an awaited signal never came. Check that the code emits it, and that a worker thread's notify isn't stuck behind a lock the GUI thread holds.
-- **lint_qml.sh** prints `file:line:column: message [kind]` per qmllint warning, or `no warnings`. It leaves out unqualified access to the objects programs expose. Fix the rest: qualify through an id (`root.x`), give delegates `required property`s, and keep `pragma ComponentBehavior: Bound` where delegates reach outer ids. If only a newer Qt can type a line, a `// qmllint disable <kind>` comment with the reason is the way out, as `demos/life/qml/Board.qml` has.
+- **lint_qml.sh** prints `file:line:column: message [kind]` per qmllint warning, or `no warnings`. It knows each program's singletons and gadgets from `scripts/qmltypes.py`, so `Member "x" not found on type "Life"` is a real misspelling or a missing `qobject!` member, and a failure of `qmltypes.py` names the declaration it can't read. Fix the rest: qualify through an id (`root.x`), give delegates `required property`s, and keep `pragma ComponentBehavior: Bound` where delegates reach outer ids. If only a newer Qt can type a line, a `// qmllint disable <kind>` comment with the reason is the way out, as `demos/life/qml/Board.qml` has.
 - **misuse_test** prints `PASS`/`FAIL` per rule. A FAIL with `the bridge let '<mode>' through` means a guard is missing in `runtime.cpp`.
 
 ## Looking at the UI

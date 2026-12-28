@@ -69,7 +69,7 @@ struct Counter {
 }
 
 qt::qobject! {
-    Counter {
+    singleton Counter {
         properties { count: i64, ratio: f64, ticks: i64, sizes: Model }
         writable { step: i64 => set_step, label: String => set_label, frame: Frame => set_frame }
         signals {
@@ -214,7 +214,7 @@ fn main() -> u8 {
     let frame = Frame { title: String::from("none"), size: Size { width: 0, height: 0 }, scale: 1.0, shown: false };
     let sizes = Sizes { rows: 2 }.into_model();
     let counter = Counter { count: 0, step: 1, label: String::from("start"), frame, sizes, ticks: Arc::new(Mutex::new(0)) };
-    counter.into_object().expose("counter");
+    counter.expose();
     if !app.load_module("counter") {
         return 1;
     }

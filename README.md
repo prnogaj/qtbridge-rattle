@@ -6,7 +6,7 @@ Write the logic of a Qt Quick application in [Rattle](https://github.com/anthrop
 struct Hello { clicks: i64 }
 
 qt::qobject! {
-    Hello {
+    singleton Hello {
         properties { clicks: i64 }
         signals { milestone(clicks: i64) }
         methods { click() }
@@ -27,7 +27,7 @@ impl Hello {
 
 fn main() -> u8 {
     let app = qt::App::new();
-    Hello { clicks: 0 }.into_object().expose("hello");
+    Hello { clicks: 0 }.expose();
     if !app.load_module("hello") {
         return 1;
     }
@@ -36,9 +36,11 @@ fn main() -> u8 {
 ```
 
 ```qml
+import hello
+
 Button {
-    text: "Clicked " + hello.clicks + " times"
-    onClicked: hello.click()
+    text: "Clicked " + Hello.clicks + " times"
+    onClicked: Hello.click()
 }
 ```
 
@@ -104,7 +106,7 @@ The bridge keeps a few rules, and aborts with a message when a program breaks on
 - Types are `bool`, `int` (32 bits in QML), `double`, `string`, objects, and gadgets: structs that QML holds by value and changes field by field. QML can't make a gadget's value from a JS object yet, only change one it was given. Lists go through list models; there are no maps or arrays as values yet.
 - A list model tells QML that rows changed or that everything did (`changed`, `reset`), not that rows were inserted, removed or moved, so a `ListView` can't animate those.
 - QML can't pass objects to Rattle methods yet, only get them from properties and results.
-- Objects are made in Rattle and exposed by name: QML can't create them (no `QML_ELEMENT`), and there are no QML singletons yet.
+- Objects are made in Rattle and exposed as singletons of the program's QML module: QML can't create them (no `QML_ELEMENT`). qmllint knows the singletons' types from their `qobject!` declarations; qmlcachegen doesn't compile the QML yet.
 - The runtime uses Qt's private `QMetaObjectBuilder`, and for gadgets `QMetaTypeInterface` from Qt's `QtPrivate` namespace, so it is built against a given Qt. It needs Qt 6.12 or newer, and is tested with 6.12.1.
 - Rattle is a research preview.
 

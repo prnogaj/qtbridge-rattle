@@ -88,7 +88,7 @@ struct Greeter {
 }
 
 qt::qobject! {
-    Greeter {
+    singleton Greeter {
         properties { greetings: i64 }
         writable { name: String => set_name }
         signals { greeted(text: String) }
@@ -123,7 +123,7 @@ impl Greeter {
 
 fn main() -> u8 {
     let app = App::new();
-    Greeter { name: String::from("world"), greetings: 0 }.into_object().expose("greeter");
+    Greeter { name: String::from("world"), greetings: 0 }.expose();
     if !app.load_module("greeter") {
         return 1;
     }
@@ -131,11 +131,14 @@ fn main() -> u8 {
 }
 ```
 
+`singleton` makes the object a singleton of the program's QML module, named after the type, and `expose()` hands it to QML. QML that imports the module sees it as `Greeter`.
+
 **qml/Main.qml**
 
 ```qml
 import QtQuick
 import QtQuick.Controls
+import greeter
 
 ApplicationWindow {
     width: 400
@@ -147,12 +150,12 @@ ApplicationWindow {
         spacing: 12
 
         TextField {
-            text: greeter.name
-            onTextEdited: greeter.name = text
+            text: Greeter.name
+            onTextEdited: Greeter.name = text
         }
         Button {
-            text: "Greet (" + greeter.greetings + ")"
-            onClicked: answer.text = greeter.greet()
+            text: "Greet (" + Greeter.greetings + ")"
+            onClicked: answer.text = Greeter.greet()
         }
         Label { id: answer }
     }
@@ -179,6 +182,7 @@ A check is QML that drives the program's objects in place of its own `Main.qml`,
 
 ```qml
 import QtQuick
+import greeter
 
 Item {
     Component.onCompleted: {
@@ -187,9 +191,9 @@ Item {
             console.log((ok ? "ok   " : "FAIL ") + what)
             if (!ok) fails++
         }
-        greeter.name = "Rattle"
-        check(greeter.greet() === "Hello, Rattle!", "greet() uses the name")
-        check(greeter.greetings === 1, "greetings counts")
+        Greeter.name = "Rattle"
+        check(Greeter.greet() === "Hello, Rattle!", "greet() uses the name")
+        check(Greeter.greetings === 1, "greetings counts")
         Qt.exit(fails ? 1 : 0)
     }
 }
@@ -201,7 +205,7 @@ bazel test //apps/greeter:greeter_test
 
 A check that waits for something, such as a render on another thread, uses a `Connections` and a `Timer`, as [demos/tracer/tests/tracer_check.qml](../demos/tracer/tests/tracer_check.qml) does.
 
-The check replaces `Main.qml`, so it never loads it. `scripts/lint_qml.sh` runs qmllint over every QML file, `Main.qml` too, and fails on any warning besides access to the objects programs expose, which qmllint can't see.
+The check replaces `Main.qml`, so it never loads it. `scripts/lint_qml.sh` runs qmllint over every QML file, `Main.qml` too, and fails on any warning. It knows each program's singletons from their `qobject!` declarations, so a misspelt `Greeter.nmae` is a warning.
 
 Logic that needs no QML belongs in a crate of its own, tested with Rattle's own `#[test]` functions and `rattle_test`. Life's rules are one: [demos/life/rules](../demos/life/rules/BUILD.bazel), whose tests run with `bazel test //demos/life/rules:life_rules_test`.
 

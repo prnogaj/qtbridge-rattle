@@ -2,13 +2,14 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import common
+import tracer
 
-// A viewer for Rattle's verified ray tracer. The backend (`tracer`, from src/main.rt) renders on its
+// A viewer for Rattle's verified ray Tracer. The backend (`Tracer`, from src/main.rt) renders on its
 // own threads and publishes each pass as image://rattle/render; this file only shows them.
 Window {
     id: root
 
-    readonly property string examples: "file://" + tracer.examplesDir + "/"
+    readonly property string examples: "file://" + Tracer.examplesDir + "/"
     readonly property var scenes: [["Room", "room"], ["Stairs", "stairs"], ["Town", "town"], ["Hall", "hall"], ["Desk", "desk"]]
     property string scene: "room"
     property string renderer: "fast"
@@ -22,18 +23,18 @@ Window {
     property size pendingSize: Qt.size(0, 0)
     property bool compare: false
     property bool started: false
-    // tracer.frame when the latest render started. The pictures after it are that render's.
+    // Tracer.frame when the latest render started. The pictures after it are that render's.
     property int firstFrame: 0
-    readonly property bool latestPicture: tracer.frame > firstFrame
+    readonly property bool latestPicture: Tracer.frame > firstFrame
     // While the latest render works toward its first pass, the older picture is hidden. If the
     // render ends without one, cancelled or failed, the older picture shows again.
-    readonly property bool hasPicture: latestPicture || (!tracer.busy && tracer.frame > 0)
+    readonly property bool hasPicture: latestPicture || (!Tracer.busy && Tracer.frame > 0)
 
     function render() {
         const [w, h] = size.split("x").map(Number);
         started = true;
         // The frame before the render's first, read as the older render was stopped.
-        firstFrame = tracer.render(scene, renderer, w, h);
+        firstFrame = Tracer.render(scene, renderer, w, h);
         // Set after: render() delivers its notifications as it returns, before firstFrame is set,
         // and they must find the shown render's scene and size here still.
         pendingScene = scene;
@@ -43,7 +44,7 @@ Window {
     }
 
     function showPending() {
-        if (tracer.frame > firstFrame) {
+        if (Tracer.frame > firstFrame) {
             shownScene = pendingScene;
             shownSize = pendingSize;
         }
@@ -92,7 +93,7 @@ Window {
     }
 
     Connections {
-        target: tracer
+        target: Tracer
 
         // A pass of the latest render: from its first, the render's scene and size are the shown ones.
         function onFrameChanged() {
@@ -141,7 +142,7 @@ Window {
                 }
                 visible: root.hasPicture
                 fillMode: Image.PreserveAspectFit
-                source: tracer.frame > 0 ? "image://rattle/render?" + tracer.frame : ""
+                source: Tracer.frame > 0 ? "image://rattle/render?" + Tracer.frame : ""
                 cache: false
                 smooth: true
             }
@@ -234,7 +235,7 @@ Window {
                 Badge {
                     width: parent.width / 2
                     horizontalAlignment: Text.AlignRight
-                    text: "RATTLE  ·  " + tracer.imageWidth + " × " + tracer.imageHeight
+                    text: "RATTLE  ·  " + Tracer.imageWidth + " × " + Tracer.imageHeight
                 }
             }
 
@@ -246,8 +247,8 @@ Window {
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: tracer.busy ? "Rendering " + root.sceneTitle(root.pendingScene)
-                          : root.started ? tracer.status : "No picture yet"
+                    text: Tracer.busy ? "Rendering " + root.sceneTitle(root.pendingScene)
+                          : root.started ? Tracer.status : "No picture yet"
                     color: Theme.text
                     font {
                         pixelSize: 22
@@ -256,7 +257,7 @@ Window {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: tracer.busy ? "Its first pass shows in a moment" : "Pick a scene and press Render"
+                    text: Tracer.busy ? "Its first pass shows in a moment" : "Pick a scene and press Render"
                     color: Theme.textDim
                     font.pixelSize: 14
                 }
@@ -264,7 +265,7 @@ Window {
 
             // Where the render is.
             Rectangle {
-                visible: root.hasPicture || tracer.busy
+                visible: root.hasPicture || Tracer.busy
                 anchors {
                     left: parent.left
                     bottom: parent.bottom
@@ -274,7 +275,7 @@ Window {
                 width: chip.implicitWidth + 28
                 radius: 18
                 color: "#cc0a0e1a"
-                border.color: tracer.busy ? Theme.amber : Theme.cardBorder
+                border.color: Tracer.busy ? Theme.amber : Theme.cardBorder
 
                 Text {
                     id: chip
@@ -282,10 +283,10 @@ Window {
                     anchors.centerIn: parent
                     // While later passes render, the picture shown is an earlier, smaller one.
                     // Its time is the latest render's, so an older picture shows without one.
-                    text: !root.hasPicture ? tracer.status
-                          : !root.latestPicture ? tracer.status + "  ·  previous picture  ·  " + tracer.imageWidth + " × " + tracer.imageHeight
-                          : tracer.status + "  ·  " + (tracer.busy ? "preview " : "")
-                            + tracer.imageWidth + " × " + tracer.imageHeight + "  ·  " + root.format(tracer.seconds)
+                    text: !root.hasPicture ? Tracer.status
+                          : !root.latestPicture ? Tracer.status + "  ·  previous picture  ·  " + Tracer.imageWidth + " × " + Tracer.imageHeight
+                          : Tracer.status + "  ·  " + (Tracer.busy ? "preview " : "")
+                            + Tracer.imageWidth + " × " + Tracer.imageHeight + "  ·  " + root.format(Tracer.seconds)
                     textFormat: Text.PlainText
                     color: Theme.text
                     font.pixelSize: 13
@@ -294,7 +295,7 @@ Window {
 
             // How many of the passes are done.
             Item {
-                visible: tracer.busy
+                visible: Tracer.busy
                 anchors {
                     left: parent.left
                     right: parent.right
@@ -306,7 +307,7 @@ Window {
                 Rectangle {
                     height: parent.height
                     radius: 2
-                    width: parent.width * tracer.pass / tracer.passes
+                    width: parent.width * Tracer.pass / Tracer.passes
                     color: Theme.amber
 
                     Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
@@ -378,15 +379,15 @@ Window {
                 Layout.topMargin: 6
 
                 PillButton {
-                    text: tracer.busy ? "Render again" : "Render"
+                    text: Tracer.busy ? "Render again" : "Render"
                     primary: true
                     Layout.fillWidth: true
                     onClicked: root.render()
                 }
                 PillButton {
                     text: "Cancel"
-                    visible: tracer.busy
-                    onClicked: tracer.cancel()
+                    visible: Tracer.busy
+                    onClicked: Tracer.cancel()
                 }
                 PillButton {
                     text: "Compare with Embree"

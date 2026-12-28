@@ -25,7 +25,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 |---|---|---|
 | `scripts/check_with_rustc.sh` | rustc | the qt crate, hello, counter and Life compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
 | `bazel test //bridge/...` | Qt | the runtime's rules, broken on purpose from C. |
-| `scripts/lint_qml.sh` | Qt | qmllint over all QML: no warnings, besides access to the objects programs expose. |
+| `scripts/lint_qml.sh` | Qt | qmllint over all QML: no warnings. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!` and `gadget!` declarations. |
 | `bazel test //...` | Rattle's compiler (`third_party/rattle/build/rattle`) | everything, built by Rattle. |
 
 The `/run-checks` skill says how to read failures.

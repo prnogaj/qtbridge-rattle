@@ -57,7 +57,7 @@ struct Tracer {
 }
 
 qt::qobject! {
-    Tracer {
+    singleton Tracer {
         properties {
             busy: bool,
             frame: i64,
@@ -248,7 +248,7 @@ fn main() -> u8 {
         status: String::from("Ready"),
         ticket: 0,
     };
-    Tracer { state: Arc::new(Mutex::new(state)), examples: examples_folder() }.into_object().expose("tracer");
+    Tracer { state: Arc::new(Mutex::new(state)), examples: examples_folder() }.expose();
     if !app.load_module("tracer") {
         return 1;
     }

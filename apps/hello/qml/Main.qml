@@ -1,8 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import hello
 
-// The smallest bridge program: one object, `hello`, which src/main.rt makes and exposes.
+// The smallest bridge program: one object, `Hello`, which src/main.rt makes and exposes.
 ApplicationWindow {
     id: root
 
@@ -11,10 +12,10 @@ ApplicationWindow {
     width: 420
     height: 240
     visible: true
-    title: "Hello from " + hello.backend
+    title: "Hello from " + Hello.backend
 
     Connections {
-        target: hello
+        target: Hello
 
         function onMilestone(clicks) {
             root.note = clicks + " clicks!";
@@ -26,15 +27,15 @@ ApplicationWindow {
         spacing: 12
 
         Button {
-            text: "Clicked " + hello.clicks + " times"
+            text: "Clicked " + Hello.clicks + " times"
             Layout.alignment: Qt.AlignHCenter
-            onClicked: hello.click()
+            onClicked: Hello.click()
         }
         Button {
             text: "Reset"
             Layout.alignment: Qt.AlignHCenter
             onClicked: {
-                hello.reset();
+                Hello.reset();
                 root.note = "";
             }
         }

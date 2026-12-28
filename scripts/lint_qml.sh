@@ -3,10 +3,10 @@
 #   scripts/lint_qml.sh               every .qml file of the repo, new ones too
 #   scripts/lint_qml.sh FILE.qml ...  only these
 #
-# The programs' objects reach QML as context properties, which qmllint can't see, so its
-# "unqualified access" warnings about their names are left out: the names that the Rattle code
-# passes to expose("..."), and that C passes to rb_expose(S("...")).
 # `import common` resolves to demos/common/qml, with a qmldir made the way qml_module makes it.
+# A program's module, as `import life`, resolves to the types of its backend, which
+# scripts/qmltypes.py writes from the qobject! and gadget! declarations in its src/: its
+# singletons and gadgets, so qmllint checks each use of them.
 set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 cd "$src"
@@ -31,6 +31,16 @@ cp demos/common/qml/*.qml "$tmp/common/"
   done
 } >"$tmp/common/qmldir"
 
+# Each program's backend, as an import folder of its module's URI (rattle_qt_app's `uri`, or by
+# default its folder's name).
+while read -r build; do
+  dir=$(dirname "$build")
+  uri=$(sed -n 's/^ *uri *= *"\([^"]*\)".*/\1/p' "$build" | head -1)
+  uri=${uri:-$(basename "$dir")}
+  mapfile -t sources < <(find "$dir/src" -name '*.rt' | sort)
+  python3 -I scripts/qmltypes.py "$uri" "$tmp/${uri//.//}" "${sources[@]}"
+done < <(git ls-files --cached --others --exclude-standard '*BUILD.bazel' | xargs grep -l '^rattle_qt_app(')
+
 if [ $# -gt 0 ]; then
   files=("$@")
 else
@@ -48,26 +58,10 @@ done
 "$qmllint" --json "$tmp/report.json" -I "$tmp" "${targets[@]}" >/dev/null 2>&1 || true
 [ -s "$tmp/report.json" ] || { echo "qmllint wrote no report" >&2; exit 1; }
 
-exposed=$(git ls-files --cached --others --exclude-standard '*.rt' '*.c' \
-  | xargs grep -hoE '(\.expose\(|rb_expose\(S\()"[A-Za-z_][A-Za-z0-9_]*"' \
-  | grep -oE '"[^"]+"' | tr -d '"' | sort -u | tr '\n' ' ')
+python3 -I - "$tmp/report.json" "$tmp/common/" "demos/common/qml/" "$src/" "${#targets[@]}" <<'PY'
+import json, sys
 
-python3 -I - "$tmp/report.json" "$tmp/common/" "demos/common/qml/" "$src/" "${#targets[@]}" "$exposed" <<'PY'
-import json, re, sys
-
-report, copies, originals, root, count, exposed = sys.argv[1:7]
-context = set(exposed.split())
-sources = {}
-
-def name_at(path, line, column):
-    """The identifier that starts at line:column of a file, both counted from 1."""
-    if path not in sources:
-        with open(path, encoding="utf-8") as f:
-            sources[path] = f.read().splitlines()
-    text = sources[path][line - 1] if 0 < line <= len(sources[path]) else ""
-    match = re.match(r"[A-Za-z_]\w*", text[column - 1:])
-    return match.group(0) if match else ""
-
+report, copies, originals, root, count = sys.argv[1:6]
 found = 0
 for entry in json.load(open(report, encoding="utf-8")).get("files", []):
     path = entry["filename"]
@@ -77,9 +71,6 @@ for entry in json.load(open(report, encoding="utf-8")).get("files", []):
             continue
         kind = warning.get("id", "")
         line, column = warning.get("line", 0), warning.get("column", 0)
-        unqualified = kind == "unqualified" or warning.get("message", "").startswith("Unqualified access")
-        if unqualified and name_at(path, line, column) in context:
-            continue
         found += 1
         print(f"{shown}:{line}:{column}: {warning.get('message', '').strip()} [{kind}]")
 

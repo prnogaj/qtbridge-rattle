@@ -30,6 +30,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QtQml/qqml.h>
 #include <QQuickImageProvider>
 #include <QQuickWindow>
 #include <QThread>
@@ -547,6 +548,19 @@ thread_local int t_depth = 0;
 // How many notifications and signals the GUI thread's outermost call in progress has queued.
 thread_local int t_queued = 0;
 QQmlEngine *g_engine = nullptr;
+
+// What rb_expose names, until the first rb_app_load makes each a singleton of the module that it
+// loads. GUI thread only. The names stay, since Qt's registry may keep pointers to them.
+struct Exposure {
+    QByteArray name;
+    QObject *object;
+};
+std::vector<Exposure> &exposed()
+{
+    static auto *const instance = new std::vector<Exposure>;
+    return *instance;
+}
+bool g_loaded = false; // rb_app_load has run, so it is too late to expose
 
 // What waits for the GUI thread. Worker threads may still notify while the process exits, so it
 // is never freed: no static destructor takes it from under them.
@@ -1070,9 +1084,19 @@ rb_object *rb_object_new(rb_class *cls, void *ctx)
 void rb_expose(const uint8_t *name, size_t name_len, rb_object *obj)
 {
     requireNotFinished("rb_expose");
-    requireGuiThread("rb_expose"); // so rb_app_init has made the engine
+    requireGuiThread("rb_expose");
     requireOutsideCallback("rb_expose");
-    g_engine->rootContext()->setContextProperty(QString::fromUtf8(bytes(name, name_len)), asQObject(obj));
+    const QByteArray text = bytes(name, name_len);
+    if (g_loaded)
+        fail("exposed after rb_app_load", text);
+    // QML's singletons are types, whose names start with a capital letter.
+    if (!isIdentifier(text) || text.front() < 'A' || text.front() > 'Z')
+        fail("exposed name doesn't start with a capital letter", text);
+    for (const Exposure &exposure : exposed()) {
+        if (exposure.name == text)
+            fail("name exposed twice", text);
+    }
+    exposed().push_back({text, asQObject(obj)});
 }
 
 void rb_notify(rb_object *obj, uint32_t property)
@@ -1339,6 +1363,23 @@ private:
     QList<QPair<QString, QString>> m_roots;
 };
 
+// Makes each exposed object a singleton of the module whose file `url` is, as
+// qrc:/qt/qml/<uri, dots as slashes>/Main.qml, so QML that imports the module sees it by its name.
+// The URL is the program's own even when RB_LOAD_QML loads a check in its place.
+void registerExposed(const QByteArray &url)
+{
+    if (exposed().empty())
+        return;
+    static const QByteArray prefix = "qrc:/qt/qml/";
+    const qsizetype slash = url.lastIndexOf('/');
+    if (!url.startsWith(prefix) || slash <= prefix.size())
+        fail("exposed objects need a module's URL, qrc:/qt/qml/<uri>/<file>", url);
+    static QByteArray uri; // kept for Qt's registry
+    uri = url.mid(prefix.size(), slash - prefix.size()).replace('/', '.');
+    for (const Exposure &exposure : exposed())
+        qmlRegisterSingletonInstance(uri.constData(), 1, 0, exposure.name.constData(), exposure.object);
+}
+
 void configureEngine(QQmlEngine *engine)
 {
     g_engine = engine;
@@ -1374,6 +1415,10 @@ bool rb_app_load(const uint8_t *url, size_t url_len)
     requireOutsideCallback("rb_app_load");
     if (!g_appEngine)
         fail("rb_app_load before rb_app_init", bytes(url, url_len));
+    if (!g_loaded) {
+        g_loaded = true;
+        registerExposed(bytes(url, url_len));
+    }
     // RB_LOAD_QML runs other QML in the program's place, such as a test's.
     const QByteArray replacement = qgetenv("RB_LOAD_QML");
     const QString text = replacement.isEmpty() ? QString::fromUtf8(bytes(url, url_len)) : QString::fromLocal8Bit(replacement);

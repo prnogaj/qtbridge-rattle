@@ -1,14 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import common
+import life
 
-// The grid of cells. Each cell reads the `alive`, `age` and `trail` roles of life.cells.
+// The grid of cells. Each cell reads the `alive`, `age` and `trail` roles of Life.cells.
 Item {
     id: root
 
     property bool animate: true
     // The distance from one cell to the next, and the gap on each side of a cell's square.
-    readonly property real cell: Math.max(4, Math.floor(Math.min(width / life.columns, height / life.rows)))
+    readonly property real cell: Math.max(4, Math.floor(Math.min(width / Life.columns, height / Life.rows)))
     readonly property real gap: Math.max(1, cell * 0.09)
 
     component Cell: Rectangle {
@@ -51,13 +52,13 @@ Item {
         id: grid
 
         anchors.centerIn: parent
-        columns: life.columns
+        columns: Life.columns
         spacing: 2 * root.gap
 
         Repeater {
             id: cells
 
-            model: life.cells
+            model: Life.cells
 
             delegate: Cell {}
         }
@@ -71,9 +72,9 @@ Item {
         // The cell under a point of the grid, counting half of each gap to the cell beside it.
         function indexAt(x: real, y: real): int {
             const col = Math.floor((x + root.gap) / root.cell), row = Math.floor((y + root.gap) / root.cell);
-            if (col < 0 || row < 0 || col >= life.columns || row >= life.rows)
+            if (col < 0 || row < 0 || col >= Life.columns || row >= Life.rows)
                 return -1;
-            return row * life.columns + col;
+            return row * Life.columns + col;
         }
 
         anchors.fill: grid
@@ -84,13 +85,13 @@ Item {
             if (i < 0)
                 return;
             paintAlive = !(cells.itemAt(i) as Cell).alive;
-            life.paint(i, paintAlive);
+            Life.paint(i, paintAlive);
             last = i;
         }
         onPositionChanged: mouse => {
             const i = indexAt(mouse.x, mouse.y);
             if (i >= 0 && i !== last) {
-                life.paint(i, paintAlive);
+                Life.paint(i, paintAlive);
                 last = i;
             }
         }
