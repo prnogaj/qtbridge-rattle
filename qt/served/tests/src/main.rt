@@ -1,0 +1,134 @@
+//! Every kind of member that a served object can have, checked by qml/Main.qml. Two objects, to
+//! see that each event says whose it is.
+
+use served::{Arg, Ask, Event};
+
+const NAME: u32 = 0;
+const RATIO: u32 = 1;
+const ON: u32 = 2;
+
+const JOIN: u32 = 0;
+const SAME: u32 = 1;
+const ALL: u32 = 2;
+const WRONG: u32 = 3;
+const GROW: u32 = 4;
+
+const TOLD: u32 = 0;
+
+const NUMBERS: u32 = 0;
+const WORDS: u32 = 1;
+
+#[derive(Drop)]
+struct State {
+    name: String,
+    ratio: f64,
+    on: bool,
+    rows: i32,
+}
+
+fn write(state: &mut State, event: &Event, property: u32) {
+    match property {
+        NAME => {
+            if let Some(name) = event.string(0) {
+                state.name = name;
+            }
+        }
+        RATIO => {
+            if let Some(ratio) = event.double(0) {
+                state.ratio = ratio;
+            }
+        }
+        ON => {
+            if let Some(on) = event.bool(0) {
+                state.on = on;
+            }
+        }
+        _ => {}
+    }
+    event.notify(property);
+}
+
+fn call(state: &mut State, event: &mut Event, method: u32)
+    ensures { event.new.wants ≡ 0 }
+{
+    match method {
+        JOIN if event.wants_string() => {
+            if let (Some(a), Some(b)) = (event.string(0), event.string(1)) {
+                let mut joined = a;
+                joined.push_str(b.as_str());
+                event.reply_string(joined.as_bytes());
+            }
+        }
+        SAME if event.wants_double() => {
+            if let Some(of) = event.double(0) {
+                event.reply_double(of);
+            }
+        }
+        ALL => {
+            if let (Some(a), Some(b), Some(c), Some(d)) =
+                (event.bool(0), event.int(1), event.double(2), event.string(3))
+            {
+                event.emit(TOLD, &[Arg::Bool(a), Arg::Int(b), Arg::Double(c), Arg::Text(d.as_bytes())]);
+            }
+        }
+        // It has too few arguments, so QML hears nothing.
+        WRONG if event.wants_bool() => {
+            let emitted = event.emit(TOLD, &[Arg::Int(1)]);
+            event.reply_bool(emitted);
+        }
+        GROW => {
+            state.rows = 3;
+            event.reset(NUMBERS);
+        }
+        _ => {}
+    }
+    event.finish();
+}
+
+fn answer(state: &mut State, event: &mut Event)
+    ensures { event.new.wants ≡ 0 }
+{
+    if event.object() == 1 {
+        // `Other` has one property.
+        if event.wants_int() {
+            event.reply_int(7);
+        }
+        event.finish();
+        return;
+    }
+    match event.ask() {
+        Ask::Read(NAME) if event.wants_string() => event.reply_string(state.name.as_bytes()),
+        Ask::Read(RATIO) if event.wants_double() => event.reply_double(state.ratio),
+        Ask::Read(ON) if event.wants_bool() => event.reply_bool(state.on),
+        Ask::Write(property) => write(state, event, property),
+        Ask::Call(method) => call(state, event, method),
+        Ask::Rows(NUMBERS) if event.wants_int() => event.reply_int(state.rows),
+        // Fewer than none, which the bridge makes none.
+        Ask::Rows(WORDS) if event.wants_int() => event.reply_int(-1),
+        Ask::Data { model: NUMBERS, row, role: 0 } if event.wants_double() => {
+            event.reply_double(if row == 0 { 0.5 } else { 1.5 });
+        }
+        Ask::Data { model: NUMBERS, row: _, role: 1 } if event.wants_string() => event.reply_string(b"row"),
+        _ => {}
+    }
+    event.finish();
+}
+
+fn main() -> u8 {
+    served::init();
+    served::object(
+        b"Every",
+        b"writable string name; writable double ratio; writable bool on; int unanswered;
+          string join(string a, string b); double same(double of);
+          void all(bool a, int b, double c, string d); bool wrong(); void grow();
+          signal told(bool a, int b, double c, string d);
+          model numbers(double value, string label); model words(string word)",
+    );
+    served::object(b"Other", b"int seven");
+    let mut event = served::start(b"qrc:/qt/qml/every/Main.qml");
+    let mut state = State { name: String::new(), ratio: 0.25, on: false, rows: 1 };
+    while served::next(&mut event) {
+        answer(&mut state, &mut event);
+    }
+    served::status()
+}

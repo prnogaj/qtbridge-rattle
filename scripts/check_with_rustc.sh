@@ -51,13 +51,13 @@ for crate in qt:qt/src/lib.rt life_rules:demos/life/rules/src/lib.rt; do
   rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$out/$name.rs" -o "$out/lib$name.rlib"
   crates+=(--extern "$name=$out/lib$name.rlib")
 done
-for program in apps/hello qt/tests/counter demos/life; do
+for program in apps/hello qt/tests/counter; do
   name=$(basename "$program")
   as_rust "$program/src/main.rt" "$out/$name.rs"
   rustc "${flags[@]}" "${crates[@]}" "$out/$name.rs" -o "$out/$name" "${link[@]}"
 done
 rustc "${flags[@]}" --test --crate-name life_rules "$out/life_rules.rs" -o "$out/life_rules_tests"
-echo "rustc built qt, life_rules, hello, counter and life"
+echo "rustc built qt, life_rules, hello and counter"
 
 failed=0
 check() {
@@ -69,7 +69,6 @@ check() {
 }
 check "hello" apps/hello/tests/hello_check.qml "$out/hello"
 check "counter" qt/tests/counter/qml/Main.qml "$out/counter"
-check "life" demos/life/tests/life_check.qml "$out/life"
 echo "--- life_rules' unit tests"
 "$out/life_rules_tests" -q 2>&1 | sed 's/^/  /' || failed=1
 

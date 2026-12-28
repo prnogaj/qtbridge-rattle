@@ -167,7 +167,7 @@ def parse_gadget(body):
     return {"name": m.group(1), "fields": fields}
 
 
-SERVED = {"bool": "bool", "int": "i32", "string": "String"}
+SERVED = {"bool": "bool", "int": "i32", "double": "f64", "string": "String"}
 
 
 def served_type(word, where):
@@ -176,25 +176,43 @@ def served_type(word, where):
     return SERVED[word]
 
 
+def served_args(text, where):
+    args = []
+    for part in text.split(",") if text.strip() else []:
+        words = part.split()
+        if len(words) != 2:
+            raise Error(f"bad parameter {part.strip()!r} of {where}")
+        args.append((words[1], served_type(words[0], where)))
+    return args
+
+
 def served_objects(text):
-    """The class of each `served::object(b"Name", b"int count; writable int step; void add(int by)")`."""
+    """The class of each `served::object(b"Name", b"int count; void add(int by)")`. The members may
+    also be a constant of the same file."""
+    constants = dict(re.findall(r'\bconst\s+(\w+)\s*:[^=;]*=\s*b"([^"\\]*)"\s*;', text))
     for call in re.finditer(r"\bserved::object\s*\(", text):
-        m = re.compile(r'\s*b"(\w+)"\s*,\s*b"([^"\\]*)"\s*,?\s*\)').match(text, call.end())
-        if not m:
-            raise Error("served::object takes two literals, b\"Name\" and b\"members\"")
+        m = re.compile(r'\s*b"(\w+)"\s*,\s*(?:b"([^"\\]*)"|(\w+))\s*,?\s*\)').match(text, call.end())
+        if not m or (m.group(3) and m.group(3) not in constants):
+            raise Error('served::object takes b"Name", and b"members" or a constant of this file')
         cls = {"name": m.group(1), "singleton": True, "properties": [], "signals": [], "methods": []}
-        for member in m.group(2).split(";"):
+        models = []  # The runtime declares them after the other properties.
+        for member in (constants[m.group(3)] if m.group(3) else m.group(2)).split(";"):
             where = f"{cls['name']}: {member.strip()!r}"
             pm = re.fullmatch(r"\s*(writable\s+)?(\w+)\s+(\w+)\s*", member)
-            mm = re.fullmatch(r"\s*(\w+)\s+(\w+)\s*\(\s*(?:(\w+)\s+(\w+))?\s*\)\s*", member)
+            mm = re.fullmatch(r"\s*(\w+)\s+(\w+)\s*\((.*)\)\s*", member, re.S)
             if pm:
                 cls["properties"].append((pm.group(3), served_type(pm.group(2), where), bool(pm.group(1))))
             elif mm:
-                args = [(mm.group(4), served_type(mm.group(3), where))] if mm.group(3) else []
-                ret = None if mm.group(1) == "void" else served_type(mm.group(1), where)
-                cls["methods"].append((mm.group(2), args, ret))
+                kind, name, args = mm.group(1), mm.group(2), served_args(mm.group(3), where)
+                if kind == "model":
+                    models.append((name, "Model", False))
+                elif kind == "signal":
+                    cls["signals"].append((name, args, None))
+                else:
+                    cls["methods"].append((name, args, None if kind == "void" else served_type(kind, where)))
             else:
                 raise Error(f"bad member of {where}")
+        cls["properties"] += models
         yield cls
 
 

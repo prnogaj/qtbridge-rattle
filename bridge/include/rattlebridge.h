@@ -244,25 +244,34 @@ int32_t rb_app_exec(void);
  * unless QV4_MAX_CALL_DEPTH says otherwise. While an event waits, the program is inside a callback,
  * as the rules above have it: notifications are delivered by the next rb_served_next.
  */
-enum { RB_NOTHING = 0, RB_BOOL = 1, RB_INT = 2, RB_STRING = 3 }; /* rb_event's `wants` and `takes` */
-enum { RB_READ = 0, RB_WRITE = 1, RB_INVOKE = 2 };               /* rb_event's `kind` */
+/* rb_event's `wants` and `takes`. */
+enum { RB_NOTHING = 0, RB_BOOL = 1, RB_INT = 2, RB_STRING = 3, RB_DOUBLE = 4 };
+/* rb_event's `kind`. RB_ROWS wants how many rows a model has, and RB_DATA one role of a row. */
+enum { RB_READ = 0, RB_WRITE = 1, RB_INVOKE = 2, RB_ROWS = 3, RB_DATA = 4 };
 
 typedef struct rb_event {
     uint32_t kind;
-    uint32_t object; /* what rb_served_object returned */
-    uint32_t member; /* the property's or the method's id */
-    uint32_t wants;  /* the type of the reply that is still due */
-    uint32_t takes;  /* the type of the value written, or of the method's argument */
-    uint32_t properties; /* how many properties the object has */
+    uint32_t object;     /* what rb_served_object returned */
+    uint32_t member;     /* the number of the property, method or model */
+    uint32_t wants;      /* the type of the reply that is still due */
+    uint32_t takes[4];   /* the types of the method's arguments, or first that of the value written */
+    uint32_t properties; /* how many properties the object has, besides its models */
+    uint32_t models;     /* how many models it has */
+    uint32_t role;       /* for RB_DATA */
+    uint64_t row;        /* for RB_DATA */
 } rb_event;
 
 /* rb_app_init for a served program. Call it first, in place of rb_app_init. */
 void rb_served_init(void);
 
-/* Makes an object and exposes it as `name`, as rb_expose does. `members` declares its properties
- * and methods, with `;` between them. Each kind is numbered in order. A property is a bool, int or
- * string, and may be `writable` if it isn't a string. A method takes at most one bool or int.
- * Returns the object's id: 0, 1, .. in order. */
+/* Makes an object and exposes it as `name`, as rb_expose does. `members` declares its members, with
+ * `;` between them, and each kind is numbered in order:
+ *     int count                              a property
+ *     writable bool wrap                     a property that QML can write
+ *     void paint(int index, bool alive)      a method, with up to four arguments
+ *     signal settled(int period)             a signal
+ *     model cells(bool alive, int age)       a list model, with its roles, which QML reads as `cells`
+ * Types are bool, int, double and string. Returns the object's id: 0, 1, .. in order. */
 uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *members, size_t members_len);
 
 /* Says what the first rb_served_next loads, as rb_app_load would. */
@@ -275,11 +284,16 @@ bool rb_served_next(rb_event *event);
 /* The exit status, once rb_served_next has returned false. It is 1 if the QML didn't load. */
 uint8_t rb_served_status(void);
 
-bool rb_event_bool(const rb_event *event);
-int32_t rb_event_int(const rb_event *event);
+/* The argument at `index`, or at 0 the value written. Its type is `takes[index]`. */
+bool rb_event_bool(const rb_event *event, uint32_t index);
+int32_t rb_event_int(const rb_event *event, uint32_t index);
+double rb_event_double(const rb_event *event, uint32_t index);
+size_t rb_event_string_len(const rb_event *event, uint32_t index);
+size_t rb_event_string(const rb_event *event, uint32_t index, uint8_t *buf, size_t buf_len);
 
 void rb_reply_bool(rb_event *event, bool value);
 void rb_reply_int(rb_event *event, int32_t value);
+void rb_reply_double(rb_event *event, double value);
 void rb_reply_string(rb_event *event, const uint8_t *utf8, size_t len);
 
 /* Replies false, 0 or "" to an event that still wants a reply, and warns that it did. */
@@ -287,6 +301,18 @@ void rb_reply_default(rb_event *event);
 
 /* rb_notify for a property of the event's object. */
 void rb_event_notify(const rb_event *event, uint32_t property);
+
+/* rb_model_reset and rb_model_changed for a model of the event's object. */
+void rb_event_model_reset(const rb_event *event, uint32_t model);
+void rb_event_model_changed(const rb_event *event, uint32_t model, uint64_t first_row, uint64_t last_row);
+
+/* Emits a signal of the event's object, with the arguments that were pushed since the last emit.
+ * If there is no such signal, or it takes others, this warns, emits nothing and returns false. */
+void rb_event_push_bool(const rb_event *event, bool value);
+void rb_event_push_int(const rb_event *event, int32_t value);
+void rb_event_push_double(const rb_event *event, double value);
+void rb_event_push_string(const rb_event *event, const uint8_t *utf8, size_t len);
+bool rb_event_emit(const rb_event *event, uint32_t signal);
 
 #ifdef __cplusplus
 }

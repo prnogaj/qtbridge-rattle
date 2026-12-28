@@ -17,12 +17,16 @@ use std::marker::PhantomData;
 
 const READ: u32 = 0;
 const WRITE: u32 = 1;
+const ROWS: u32 = 3;
+const DATA: u32 = 4;
+
 const BOOL: u32 = 1;
 const INT: u32 = 2;
 const TEXT: u32 = 3;
+const DOUBLE: u32 = 4;
 
 /// What QML is waiting on. `wants` is the type of the reply that is still due, and `takes` is the
-/// type of the value that was written or passed. Only `start` makes one, and it stays on its
+/// types of the arguments. Only `start` makes one, and it stays on its
 /// thread, which is Qt's.
 #[derive(Drop)]
 #[repr(C)]
@@ -31,8 +35,11 @@ pub struct Event {
     object: u32,
     member: u32,
     wants: u32,
-    takes: u32,
+    takes: [u32; 4],
     properties: u32,
+    models: u32,
+    role: u32,
+    row: u64,
     not_send: PhantomData<*mut u8>,
 }
 
@@ -40,6 +47,8 @@ pub struct Event {
 // which the bridge does on misuse that its contract doesn't rule out.
 mod ffi {
     use super::Event;
+
+    ghost { from native.List use get_or, length };
 
     unsafe extern "C" {
         pub safe fn rb_served_init();
@@ -54,12 +63,26 @@ mod ffi {
             ensures { result ≡ false → event.new.wants ≡ 0 };
 
         #[total]
-        pub safe fn rb_event_bool(event: &Event) -> bool
-            requires { event.now.takes ≡ 1 };
+        pub safe fn rb_event_bool(event: &Event, index: u32) -> bool
+            requires { (index < 4) × (get_or event.now.takes index 0 ≡ 1) };
 
         #[total]
-        pub safe fn rb_event_int(event: &Event) -> i32
-            requires { event.now.takes ≡ 2 };
+        pub safe fn rb_event_int(event: &Event, index: u32) -> i32
+            requires { (index < 4) × (get_or event.now.takes index 0 ≡ 2) };
+
+        #[total]
+        pub safe fn rb_event_double(event: &Event, index: u32) -> f64
+            requires { (index < 4) × (get_or event.now.takes index 0 ≡ 4) };
+
+        #[total]
+        pub safe fn rb_event_string_len(event: &Event, index: u32) -> usize
+            requires { (index < 4) × (get_or event.now.takes index 0 ≡ 3) };
+
+        // It fills `buf` with whole characters, so it may write less than there is room for.
+        #[total]
+        pub safe fn rb_event_string(event: &Event, index: u32, buf: &mut [u8]) -> usize
+            requires { (index < 4) × (get_or event.now.takes index 0 ≡ 3) }
+            ensures { result ≤ length buf.old };
 
         #[total]
         pub safe fn rb_reply_bool(event: &mut Event, value: bool)
@@ -69,6 +92,11 @@ mod ffi {
         #[total]
         pub safe fn rb_reply_int(event: &mut Event, value: i32)
             requires { event.old.wants ≡ 2 }
+            ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
+
+        #[total]
+        pub safe fn rb_reply_double(event: &mut Event, value: f64)
+            requires { event.old.wants ≡ 4 }
             ensures { (event.new.wants ≡ 0) × (event.new.properties ≡ event.old.properties) };
 
         #[total]
@@ -83,6 +111,29 @@ mod ffi {
         #[total]
         pub safe fn rb_event_notify(event: &Event, property: u32)
             requires { property < event.now.properties };
+
+        #[total]
+        pub safe fn rb_event_model_reset(event: &Event, model: u32)
+            requires { model < event.now.models };
+
+        #[total]
+        pub safe fn rb_event_model_changed(event: &Event, model: u32, first: u64, last: u64)
+            requires { (model < event.now.models) × (first ≤ last) };
+
+        #[total]
+        pub safe fn rb_event_push_bool(event: &Event, value: bool);
+
+        #[total]
+        pub safe fn rb_event_push_int(event: &Event, value: i32);
+
+        #[total]
+        pub safe fn rb_event_push_double(event: &Event, value: f64);
+
+        #[total]
+        pub safe fn rb_event_push_string(event: &Event, utf8: &[u8]);
+
+        #[total]
+        pub safe fn rb_event_emit(event: &Event, signal: u32) -> bool;
     }
 }
 
@@ -92,8 +143,15 @@ pub fn init() {
 }
 
 /// Makes an object that QML sees as the singleton `name`, and returns its id: 0, 1, .. in order.
-/// `members` declares its properties and methods, as "int count; writable int step; void add(int by)".
-/// Each kind is numbered in order.
+/// `members` declares its members, with `;` between them, and each kind is numbered in order:
+///
+///     int count                              a property
+///     writable bool wrap                     a property that QML can write
+///     void paint(int index, bool alive)      a method, with up to four arguments
+///     signal settled(int period)             a signal
+///     model cells(bool alive, int age)       a list model, with its roles
+///
+/// Types are bool, int, double and string.
 pub fn object(name: &[u8], members: &[u8]) -> u32 {
     ffi::rb_served_object(name, members)
 }
@@ -103,7 +161,7 @@ pub fn start(url: &[u8]) -> Event
     ensures { result.wants ≡ 0 }
 {
     ffi::rb_served_start(url);
-    Event { kind: READ, object: 0, member: 0, wants: 0, takes: 0, properties: 0, not_send: PhantomData }
+    Event { kind: READ, object: 0, member: 0, wants: 0, takes: [0; 4], properties: 0, models: 0, role: 0, row: 0, not_send: PhantomData }
 }
 
 /// Runs Qt until QML needs the program. Returns false once the application has ended.
@@ -120,6 +178,30 @@ pub fn status() -> u8 {
     ffi::rb_served_status()
 }
 
+/// A signal's argument.
+#[derive(Drop)]
+pub enum Arg<'a> {
+    Bool(bool),
+    Int(i32),
+    Double(f64),
+    Text(&'a [u8]),
+}
+
+/// What QML does. Each number counts the members of that kind, in the order they were declared.
+#[derive(Drop)]
+pub enum Ask {
+    /// It reads this property.
+    Read(u32),
+    /// It writes this property. The value is argument 0.
+    Write(u32),
+    /// It calls this method.
+    Call(u32),
+    /// It wants to know how many rows this model has, as an int.
+    Rows(u32),
+    /// It reads a role of a row of this model. The row may be past the end.
+    Data { model: u32, row: u64, role: u32 },
+}
+
 impl Event {
     /// The object that QML uses, as `object` returned it.
     #[total]
@@ -127,22 +209,52 @@ impl Event {
         self.object
     }
 
-    /// The property that is read or written, or the method that is called.
     #[total]
-    pub fn member(&self) -> u32 {
-        self.member
+    pub fn ask(&self) -> Ask {
+        if self.kind == READ {
+            Ask::Read(self.member)
+        } else if self.kind == WRITE {
+            Ask::Write(self.member)
+        } else if self.kind == ROWS {
+            Ask::Rows(self.member)
+        } else if self.kind == DATA {
+            Ask::Data { model: self.member, row: self.row, role: self.role }
+        } else {
+            Ask::Call(self.member)
+        }
     }
 
+    /// The argument at `index`, if it is a bool.
     #[total]
-    pub fn is_read(&self) -> bool {
-        self.kind == READ
+    pub fn bool(&self, index: u32) -> Option<bool> {
+        if index < 4 && self.takes[index as usize] == BOOL { Some(ffi::rb_event_bool(self, index)) } else { None }
     }
 
+    /// The argument at `index`, if it is an int. QML may pass any.
     #[total]
-    pub fn is_write(&self) -> bool {
-        self.kind == WRITE
+    pub fn int(&self, index: u32) -> Option<i32> {
+        if index < 4 && self.takes[index as usize] == INT { Some(ffi::rb_event_int(self, index)) } else { None }
     }
 
+    /// The argument at `index`, if it is a double. QML may pass any, NaN too.
+    #[total]
+    pub fn double(&self, index: u32) -> Option<f64> {
+        if index < 4 && self.takes[index as usize] == DOUBLE { Some(ffi::rb_event_double(self, index)) } else { None }
+    }
+
+    /// The argument at `index`, if it is a string.
+    pub fn string(&self, index: u32) -> Option<String> {
+        if index < 4 && self.takes[index as usize] == TEXT {
+            let mut bytes = vec![0; ffi::rb_event_string_len(self, index)];
+            let len = ffi::rb_event_string(self, index, &mut bytes);
+            bytes.truncate(len);
+            String::from_utf8(bytes).ok()
+        } else {
+            None
+        }
+    }
+
+    /// Whether QML waits for a bool, which `reply_bool` gives.
     #[total]
     pub fn wants_bool(&self) -> bool
         ensures { result ≡ true → self.now.wants ≡ 1 }
@@ -164,16 +276,11 @@ impl Event {
         self.wants == TEXT
     }
 
-    /// The value written or passed, if it is a bool.
     #[total]
-    pub fn bool(&self) -> Option<bool> {
-        if self.takes == BOOL { Some(ffi::rb_event_bool(self)) } else { None }
-    }
-
-    /// The value written or passed, if it is an int. QML may pass any.
-    #[total]
-    pub fn int(&self) -> Option<i32> {
-        if self.takes == INT { Some(ffi::rb_event_int(self)) } else { None }
+    pub fn wants_double(&self) -> bool
+        ensures { result ≡ true → self.now.wants ≡ 4 }
+    {
+        self.wants == DOUBLE
     }
 
     #[total]
@@ -193,11 +300,19 @@ impl Event {
     }
 
     #[total]
-    pub fn reply_string(&mut self, utf8: &[u8])
+    pub fn reply_double(&mut self, value: f64)
+        requires { self.old.wants ≡ 4 }
+        ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
+    {
+        ffi::rb_reply_double(self, value)
+    }
+
+    #[total]
+    pub fn reply_string(&mut self, value: &[u8])
         requires { self.old.wants ≡ 3 }
         ensures { (self.new.wants ≡ 0) × (self.new.properties ≡ self.old.properties) }
     {
-        ffi::rb_reply_string(self, utf8)
+        ffi::rb_reply_string(self, value)
     }
 
     /// Ends the answer. If a reply is still due, QML gets false, 0 or "", and the bridge warns.
@@ -208,8 +323,8 @@ impl Event {
         ffi::rb_reply_default(self)
     }
 
-    /// Tells QML that a property of this event's object changed, if it has that property. QML
-    /// hears of it once the event is answered. Returns whether it has.
+    /// Tells QML that a property of this event's object changed. QML hears of it, and of what the
+    /// methods below say, once the event is answered. Returns whether there is such a property.
     #[total]
     pub fn notify(&self, property: u32) -> bool {
         if property < self.properties {
@@ -218,5 +333,43 @@ impl Event {
         } else {
             false
         }
+    }
+
+    /// Says that the model starts over, as when its rows change in number.
+    #[total]
+    pub fn reset(&self, model: u32) -> bool {
+        if model < self.models {
+            ffi::rb_event_model_reset(self, model);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Says that the roles of these rows of the model changed. Returns false if there is no such
+    /// model, or if `first` is after `last`.
+    #[total]
+    pub fn rows_changed(&self, model: u32, first: u64, last: u64) -> bool {
+        if model < self.models && first <= last {
+            ffi::rb_event_model_changed(self, model, first, last);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Emits a signal of this event's object. If the object has no such signal, or it takes other
+    /// arguments, the bridge warns, and this returns false.
+    #[total]
+    pub fn emit(&self, signal: u32, args: &[Arg]) -> bool {
+        for arg in args {
+            match arg {
+                Arg::Bool(value) => ffi::rb_event_push_bool(self, *value),
+                Arg::Int(value) => ffi::rb_event_push_int(self, *value),
+                Arg::Double(value) => ffi::rb_event_push_double(self, *value),
+                Arg::Text(value) => ffi::rb_event_push_string(self, value),
+            }
+        }
+        ffi::rb_event_emit(self, signal)
     }
 }

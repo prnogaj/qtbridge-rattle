@@ -32,12 +32,14 @@ The bridge aborts with `rattlebridge: <what>: '<detail>'` when a program breaks 
 | `not a gadget argument` | `rb_arg_gadget` on an argument that isn't a gadget. | Read each argument by its declared type. With `gadget!` this can't happen. |
 | `result of the wrong type` | A read or a method gave a gadget where its declaration says another type, or something else where it says a gadget. | Give the declared type. With `qobject!` this can't happen. |
 | `the application was made before: 'rb_served_init'` | `rb_app_init` ran first. | Begin with `served::init`, and don't use the `qt` crate in the same program. |
-| `served method takes more than one argument`, `type that a served class can't take`, `type that a served class can't give` | A member of `served::object` that events can't carry. | See the [limits](proved-programs.md#limits). |
+| `served method takes more than four arguments`, `type that an event can't carry`, `bad model declaration` | A member of `served::object` that events can't carry. | See [Events](proved-programs.md#events). |
 | `called before rb_served_start`, `started twice` | `served::start` left out, or called again. | Call it once. With the `served` crate the first can't happen. |
 | `served object used outside rb_served_next` | QML was loaded with `rb_app_load`, so nothing answers it. | Load with `served::start`. |
 | `the application has not finished: 'rb_served_status'` | `served::status` before `served::next` returned false. | Call it after the loop. |
-| `event was not answered`, `event wants no such reply`, `event has no such argument`, `event was changed`, `event's object has no such property` | A reply or a read that the event has no place for. | Follow its `wants` and `takes`. In a program with a verdict this can't happen. |
+| `event was not answered`, `event wants no such reply`, `event has no such argument`, `event was changed`, `event's object has no such property`, `event's object has no such model`, `no event has come yet` | A reply or a read that the event has no place for. | Follow its `wants` and `takes`. In a program with a verdict this can't happen. |
 | `no reply for property 0 of served object 0, so QML gets a default` (a warning) | `finish` found a reply still due. | Answer that property or method. |
+| `served object 0 has no signal 0 that takes what was pushed, so none is emitted` (a warning) | `emit` with a wrong number, or arguments that don't fit the signal. | Match its declaration. An int may stand for a double. |
+| `model 0 of served object 0 has -1 rows, so QML gets none` (a warning) | A negative reply to `Ask::Rows`. | Reply with the number of rows. |
 
 A program's own panics end with SIGILL, as every Rattle panic does. `Counter::changed(this, "cuont")`, a misspelt property, panics with `Counter has no property cuont`.
 

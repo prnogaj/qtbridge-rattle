@@ -1,6 +1,8 @@
 //! The smallest Qt Quick program with a verdict. QML may pass any int, at any time, and the
 //! count stays within its limit, every read gets an answer, and nothing after the setup panics.
 
+use served::{Ask, Event};
+
 const LIMIT: u32 = 100;
 
 // The numbers of the members that `main` declares.
@@ -37,25 +39,25 @@ impl Tally {
 
     /// Answers one event.
     #[total]
-    fn answer(&mut self, event: &mut served::Event)
+    fn answer(&mut self, event: &mut Event)
         ensures { event.new.wants ≡ 0 }
     {
-        if event.is_read() {
-            if event.member() == COUNT && event.wants_int() {
-                event.reply_int(self.count as i32);
-            } else if event.member() == FULL && event.wants_bool() {
-                event.reply_bool(self.count == LIMIT);
+        match event.ask() {
+            Ask::Read(COUNT) if event.wants_int() => event.reply_int(self.count as i32),
+            Ask::Read(FULL) if event.wants_bool() => event.reply_bool(self.count == LIMIT),
+            Ask::Call(ADD) => {
+                if let Some(by) = event.int(0) {
+                    self.add(by);
+                }
+                event.notify(COUNT);
+                event.notify(FULL);
             }
-        } else if event.member() == ADD {
-            if let Some(by) = event.int() {
-                self.add(by);
+            Ask::Call(CLEAR) => {
+                self.clear();
+                event.notify(COUNT);
+                event.notify(FULL);
             }
-            event.notify(COUNT);
-            event.notify(FULL);
-        } else if event.member() == CLEAR {
-            self.clear();
-            event.notify(COUNT);
-            event.notify(FULL);
+            _ => {}
         }
         event.finish();
     }
@@ -63,7 +65,7 @@ impl Tally {
 
 /// Answers events until the application ends.
 #[never_panics]
-fn serve(tally: &mut Tally, event: &mut served::Event)
+fn serve(tally: &mut Tally, event: &mut Event)
     requires { event.old.wants ≡ 0 }
 {
     while served::next(event) {

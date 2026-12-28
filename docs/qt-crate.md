@@ -193,7 +193,7 @@ After the rows change, tell QML:
 - `model.changed(first, last)` when rows from `first` to `last` (both included) changed their values;
 - `model.reset()` when the number of rows changed, or everything did.
 
-The model and the object that owns it usually share their state, as `Rc<RefCell<..>>` above. [demos/life](../demos/life/src/main.rt) is the full example. Roles are fixed once QML has used the model.
+The model and the object that owns it usually share their state, as `Rc<RefCell<..>>` above. [qt/tests/counter](../qt/tests/counter/src/main.rt) is a program with one. Roles are fixed once QML has used the model.
 
 ## Threads
 

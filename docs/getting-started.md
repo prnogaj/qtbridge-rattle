@@ -211,7 +211,7 @@ Logic that needs no QML belongs in a crate of its own, tested with Rattle's own 
 
 ### Without Rattle's compiler
 
-`scripts/check_with_rustc.sh` compiles the `qt` crate, hello, the `qobject!` test and Life with rustc, which reads Rattle's Rust dialect closely enough. It links them with the real bridge and runs their QML checks and the unit tests of Life's rules, in seconds. A pass shows that they work with the bridge; only Rattle's compiler shows that Rattle accepts them. To add your program, follow how it handles `life`.
+`scripts/check_with_rustc.sh` compiles the `qt` crate, hello, the `qobject!` test and Life's rules with rustc, which reads Rattle's Rust dialect closely enough. It links them with the real bridge and runs their QML checks and the unit tests of Life's rules, in seconds. A pass shows that they work with the bridge; only Rattle's compiler shows that Rattle accepts them. To add your program, follow how it handles `life`.
 
 ## Next
 

@@ -1,9 +1,9 @@
-"""Conway's Game of Life. bazel run //demos/life"""
+"""Conway's Game of Life, with a verdict. bazel run //demos/life"""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_test", "rattle_qt_proved_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/life/. The rules are in rules/.
-rattle_qt_app(
+rattle_qt_proved_app(
     name = "life",
     cc_deps = ["//demos/common:qml"],
     deps = ["//demos/life/rules:life_rules"],

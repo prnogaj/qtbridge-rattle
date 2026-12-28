@@ -6,7 +6,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 
 - `bridge/include/rattlebridge.h`: the C ABI. `bridge/src/runtime.cpp`: its Qt runtime (QMetaObjectBuilder, no moc). `bridge/tests/`: misuse tests.
 - `qt/src/lib.rt`: the `qt` crate (`App`, `qobject!`, `list_model!`, `gadget!`, `Class`, `Model`, `publish_image`). `qt/tests/counter`: every `qobject!` section, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML.
-- `qt/served`: the `served` crate, for programs with a verdict, which ask for events and have no callbacks. `apps/tally` is one, in plain Rattle with contracts. See `docs/proved-programs.md`.
+- `qt/served`: the `served` crate, for programs with a verdict, which ask for events and have no callbacks. `apps/tally` and `demos/life` are such programs, in plain Rattle with contracts, and `qt/served/tests` has every kind of member. See `docs/proved-programs.md`.
 - `bazel/defs.bzl`: `rattle_qt_app`, `rattle_qt_proved_app`, `qml_module`, `qml_test`. `bazel/qt.bzl`: finds Qt as `@qt6`.
 - `apps/hello`, `demos/life`, `demos/tracer`: programs. `demos/life/rules`: Life's rules as a crate with no Qt, and its `rattle_test`. Each is `src/main.rt` + `qml/` + `tests/<name>_check.qml`.
 - `demos/common`: shared QML components (`import common`). `Theme` is a singleton; the buttons and sliders take Tab focus and keys.
@@ -25,7 +25,7 @@ Qt Quick applications whose logic is in Rattle, a verified Rust-like language, a
 
 | Command | Needs | Covers |
 |---|---|---|
-| `scripts/check_with_rustc.sh` | rustc | the qt crate, hello, counter and Life compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
+| `scripts/check_with_rustc.sh` | rustc | the qt crate, hello and counter compiled by rustc, their QML checks, the unit tests of Life's rules. Seconds. |
 | `bazel test //bridge/...` | Qt | the runtime's rules, broken on purpose from C. |
 | `bazel test //verify/...` | Qt | the Verify plugin, against the files in `verify/tests`, and the same files run in Qt. |
 | `scripts/lint_qml.sh` | Qt, Bazel | qmllint over all QML, with the Verify plugin: no warnings, so no binding loops and nothing out of the keyboard's reach. It knows each program's singletons from `scripts/qmltypes.py`, which reads the `qobject!`, `gadget!` and `served::object` declarations. |

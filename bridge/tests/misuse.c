@@ -156,20 +156,24 @@ static void invoke_probe(void *ctx, uint32_t method, const rb_args *args, rb_ret
 }
 
 /* The modes "served-*": a program that asks for events. The first is misuse.qml's read of
- * Probe.value. "served-default" breaks nothing: it checks the warning. */
+ * Probe.value. "served-default" and "served-emit" break nothing: they check
+ * the warnings. */
 static int serve(void)
 {
-    const char *members = "int value; void run(int seen)";
+    const char *members = "int value; signal pinged(int count); model rows(int number); void run(int seen)";
     rb_event event = {0};
     if (!strcmp(mode, "served-late-init"))
         rb_app_init();
     rb_served_init();
-    if (!strcmp(mode, "served-two-arguments"))
-        members = "void run(int seen, int row)";
-    else if (!strcmp(mode, "served-takes-string"))
-        members = "void report(string order)";
-    else if (!strcmp(mode, "served-gives-object"))
-        members = "object value";
+    if (!strcmp(mode, "served-five-arguments"))
+        members = "void run(int a, int b, int c, int d, int e)";
+    else if (!strcmp(mode, "served-gadget")) {
+        rb_gadget_declare(S("Spot"), S("int x"));
+        members = "void put(Spot spot)";
+    } else if (!strcmp(mode, "served-bad-model"))
+        members = "int value; model rows";
+    else if (!strcmp(mode, "served-void-role"))
+        members = "int value; model rows(void nothing)";
     rb_served_object(S("Probe"), S(members));
     if (!strcmp(mode, "served-early"))
         rb_served_next(&event);
@@ -190,9 +194,19 @@ static int serve(void)
         rb_reply_int(&event, 1);
         rb_reply_int(&event, 2);
     } else if (!strcmp(mode, "served-no-argument")) {
-        rb_event_int(&event);
+        rb_event_int(&event, 0);
     } else if (!strcmp(mode, "served-bad-notify")) {
         rb_event_notify(&event, 1);
+    } else if (!strcmp(mode, "served-bad-model-number")) {
+        rb_event_model_reset(&event, 1);
+    } else if (!strcmp(mode, "served-row-range")) {
+        rb_event_model_changed(&event, 0, 5, 2);
+    } else if (!strcmp(mode, "served-emit")) {
+        rb_event_push_string(&event, S("seven"));
+        const bool wrong_type = rb_event_emit(&event, 0);
+        rb_event_push_int(&event, 7);
+        const bool right = rb_event_emit(&event, 0);
+        finish(!wrong_type && right && !rb_event_emit(&event, 0) && !rb_event_emit(&event, 9) ? 0 : 5);
     } else if (!strcmp(mode, "served-changed")) {
         event.wants = RB_NOTHING;
         rb_reply_default(&event);

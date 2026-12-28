@@ -44,6 +44,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <climits>
@@ -56,7 +57,6 @@
 #include <vector>
 
 #include <sys/mman.h>
-#include <ucontext.h>
 #include <unistd.h>
 
 // ---- Values -----------------------------------------------------------------
@@ -1470,19 +1470,70 @@ int32_t rb_app_exec(void)
 // switches to it, and it switches back when QML needs the program, in the middle of the read,
 // write or call. All of it is one thread.
 
+#if !defined(__x86_64__)
+#error "Served programs need x86-64, as Rattle does"
+#endif
+
+// Saves this stack's registers on it and its pointer in *from, and goes on where `to` was saved.
+// It keeps what a call has to: rbx, rbp, r12 to r15, and the two floating-point control words.
+// swapcontext would also save the signal mask, by a system call that costs more than the rest of a
+// read from QML.
+extern "C" void rb_switch_stack(void **from, void *to);
+asm(R"(
+    .text
+    .p2align 4
+    .local rb_switch_stack
+    .type rb_switch_stack, @function
+rb_switch_stack:
+    pushq %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $8, %rsp
+    stmxcsr (%rsp)
+    fnstcw 4(%rsp)
+    movq %rsp, (%rdi)
+    movq %rsi, %rsp
+    ldmxcsr (%rsp)
+    fldcw 4(%rsp)
+    addq $8, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret
+    .size rb_switch_stack, . - rb_switch_stack
+)");
+
 namespace {
 
 constexpr size_t kServedStack = 8 * 1024 * 1024;
+
+struct ServedModel {
+    const struct Served *owner;
+    uint32_t number;
+    std::vector<uint32_t> roles; // their types
+    rb_object *model = nullptr;
+};
 
 struct Served {
     rb_class *cls;
     uint32_t id;
     rb_object *object = nullptr;
+    // The class's last properties are the models, which the runtime reads without asking.
+    uint32_t properties = 0;
+    std::vector<ServedModel *> models;
 };
 
+using Takes = std::array<uint32_t, 4>;
+
 struct Serving {
-    ucontext_t program;
-    ucontext_t qt;
+    void *program = nullptr; // each stack's pointer, while the other runs
+    void *qt = nullptr;
     QByteArray url;
     bool started = false; // rb_served_start has run
     bool running = false; // Qt's stack exists
@@ -1494,10 +1545,11 @@ struct Serving {
     // against these and not by its address. `event` is where the next one goes.
     rb_event *event = nullptr;
     uint32_t wants = RB_NOTHING;
-    uint32_t takes = RB_NOTHING;
+    Takes takes = {};
     const rb_args *args = nullptr;
     rb_ret *out = nullptr;
-    rb_object *object = nullptr;
+    const Served *served = nullptr;
+    std::unique_ptr<rb_args> pushed; // for the next signal
     uint32_t objects = 0;
 };
 
@@ -1507,7 +1559,7 @@ Serving &serving()
     return *instance;
 }
 
-uint32_t servedType(const ValueType &type, const QByteArray &where, bool taken)
+uint32_t servedType(const ValueType &type, const QByteArray &where)
 {
     if (type.is(Type::Void))
         return RB_NOTHING;
@@ -1515,49 +1567,116 @@ uint32_t servedType(const ValueType &type, const QByteArray &where, bool taken)
         return RB_BOOL;
     if (type.is(Type::Int))
         return RB_INT;
-    if (type.is(Type::String) && !taken)
+    if (type.is(Type::Double))
+        return RB_DOUBLE;
+    if (type.is(Type::String))
         return RB_STRING;
-    fail(taken ? "type that a served class can't take" : "type that a served class can't give", where);
+    fail("type that an event can't carry", where);
 }
 
-// Hands the program an event, and returns once it asks for the next one.
-void ask(uint32_t kind, const Served &served, uint32_t member, uint32_t wants, uint32_t takes,
-         const rb_args *args, rb_ret *out)
+// Hands the program an event, and returns once it asks for the next one. The event says what kind
+// it is, which member it is about, what it wants and what it takes.
+void ask(const Served &served, rb_event event, const rb_args *args, rb_ret *out)
 {
     Serving &s = serving();
     if (!s.onQtStack)
         fail("served object used outside rb_served_next", served.cls->name);
-    *s.event = {kind, served.id, member, wants, takes, uint32_t(served.cls->properties.size())};
-    s.wants = wants;
-    s.takes = takes;
+    event.object = served.id;
+    event.properties = served.properties;
+    event.models = uint32_t(served.models.size());
+    *s.event = event;
+    s.wants = event.wants;
+    std::copy(std::begin(event.takes), std::end(event.takes), s.takes.begin());
     s.args = args;
     s.out = out;
-    s.object = served.object;
+    s.served = &served;
     s.onQtStack = false;
-    swapcontext(&s.qt, &s.program);
+    rb_switch_stack(&s.qt, s.program);
 }
 
 void servedRead(void *ctx, uint32_t property, rb_ret *out)
 {
     const auto &served = *static_cast<Served *>(ctx);
+    if (property >= served.properties)
+        return rb_ret_object(out, served.models[property - served.properties]->model);
     const auto &declared = served.cls->properties[property];
-    ask(RB_READ, served, property, servedType(declared.type, declared.name, false), RB_NOTHING, nullptr, out);
+    rb_event event = {};
+    event.kind = RB_READ;
+    event.member = property;
+    event.wants = servedType(declared.type, declared.name);
+    ask(served, event, nullptr, out);
 }
 
 void servedWrite(void *ctx, uint32_t property, const rb_args *value)
 {
     const auto &served = *static_cast<Served *>(ctx);
     const auto &declared = served.cls->properties[property];
-    ask(RB_WRITE, served, property, RB_NOTHING, servedType(declared.type, declared.name, true), value, nullptr);
+    rb_event event = {};
+    event.kind = RB_WRITE;
+    event.member = property;
+    event.takes[0] = servedType(declared.type, declared.name);
+    ask(served, event, value, nullptr);
 }
 
 void servedInvoke(void *ctx, uint32_t method, const rb_args *args, rb_ret *out)
 {
     const auto &served = *static_cast<Served *>(ctx);
     const Decl &declared = served.cls->methods[method];
-    const uint32_t takes =
-        declared.params.empty() ? uint32_t(RB_NOTHING) : servedType(declared.params[0].type, declared.name, true);
-    ask(RB_INVOKE, served, method, servedType(declared.result, declared.name, false), takes, args, out);
+    rb_event event = {};
+    event.kind = RB_INVOKE;
+    event.member = method;
+    event.wants = servedType(declared.result, declared.name);
+    for (size_t i = 0; i < declared.params.size(); ++i)
+        event.takes[i] = servedType(declared.params[i].type, declared.name);
+    ask(served, event, args, out);
+}
+
+uint64_t servedRows(void *ctx)
+{
+    const auto &model = *static_cast<ServedModel *>(ctx);
+    rb_event event = {};
+    event.kind = RB_ROWS;
+    event.member = model.number;
+    event.wants = RB_INT;
+    rb_ret rows;
+    ask(*model.owner, event, nullptr, &rows);
+    const qlonglong count = rows.value.toLongLong();
+    if (count < 0)
+        qWarning("rattlebridge: model %u of served object %u has %lld rows, so QML gets none", model.number,
+                 model.owner->id, count);
+    return uint64_t(qMax(count, 0LL));
+}
+
+void servedData(void *ctx, uint64_t row, uint32_t role, rb_ret *out)
+{
+    const auto &model = *static_cast<ServedModel *>(ctx);
+    rb_event event = {};
+    event.kind = RB_DATA;
+    event.member = model.number;
+    event.wants = model.roles[role];
+    event.role = role;
+    event.row = row;
+    ask(*model.owner, event, nullptr, out);
+}
+
+// "cells(bool alive, int age)"
+ServedModel *makeServedModel(const Served *owner, uint32_t number, const QByteArray &text, QByteArray &name)
+{
+    const qsizetype open = text.indexOf('(');
+    name = text.left(open).trimmed();
+    if (open < 0 || !text.endsWith(')') || !isIdentifier(name))
+        fail("bad model declaration", text);
+    auto *model = new ServedModel{owner, number, {}};
+    model->model = rb_model_new(model, servedRows, servedData, nullptr);
+    for (const QByteArray &part : text.mid(open + 1, text.size() - open - 2).split(',')) {
+        const Param role = parseTyped(part.trimmed(), model->roles.size());
+        const uint32_t type = servedType(role.type, text);
+        if (type == RB_NOTHING)
+            fail("bad model declaration", text);
+        model->roles.push_back(type);
+        rb_model_role(model->model, reinterpret_cast<const uint8_t *>(role.name.constData()), size_t(role.name.size()));
+    }
+    return model;
 }
 
 void serveQt()
@@ -1569,14 +1688,61 @@ void serveQt()
         g_appState = AppState::Finished;
     s.ended = true;
     s.onQtStack = false;
-    // uc_link goes back to the program.
+    rb_switch_stack(&s.qt, s.program);
+    std::abort(); // Nothing comes back here: rb_served_next sees that it ended.
 }
 
-void requireTakes(const rb_event *event, uint32_t type, const char *what)
+// Makes the stack for Qt, as if serveQt's caller had just switched away from it.
+void *makeQtStack()
+{
+    const size_t guard = size_t(sysconf(_SC_PAGESIZE));
+    void *memory = mmap(nullptr, kServedStack + guard, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (memory == MAP_FAILED || mprotect(memory, guard, PROT_NONE) != 0)
+        fail("no memory for Qt's stack", "rb_served_next");
+    // From the lowest: the control words, six registers, serveQt's address for `ret`, and a null
+    // return address, which puts the stack where a function expects it, 8 past a multiple of 16.
+    auto *top = reinterpret_cast<uint64_t *>(static_cast<char *>(memory) + guard + kServedStack) - 1;
+    uint64_t *at = top - 8;
+    std::fill(at, top + 1, 0);
+    auto *control = reinterpret_cast<uint32_t *>(at);
+    asm volatile("stmxcsr %0" : "=m"(control[0]));
+    asm volatile("fnstcw %0" : "=m"(*reinterpret_cast<uint16_t *>(&control[1])));
+    at[7] = reinterpret_cast<uint64_t>(&serveQt);
+    return at;
+}
+
+const rb_args *requireTakes(const rb_event *event, uint32_t index, uint32_t type, const char *what)
 {
     const Serving &s = serving();
-    if (event->takes != s.takes || s.takes != type)
+    if (index >= s.takes.size() || event->takes[index] != s.takes[index] || s.takes[index] != type)
         fail("event has no such argument", what);
+    return s.args;
+}
+
+// The object that the event is about, for what a program tells QML of it.
+const Served &servedBy(const char *what)
+{
+    const Served *served = serving().served;
+    if (!served)
+        fail("no event has come yet", what);
+    return *served;
+}
+
+rb_object *servedModel(const rb_event *event, uint32_t model, const char *what)
+{
+    const Served &served = servedBy(what);
+    if (model >= event->models || model >= served.models.size())
+        fail("event's object has no such model", what);
+    return served.models[model]->model;
+}
+
+rb_args &pushed()
+{
+    Serving &s = serving();
+    if (!s.pushed)
+        s.pushed = std::make_unique<rb_args>();
+    return *s.pushed;
 }
 
 rb_ret *requireWants(rb_event *event, uint32_t type, const char *what)
@@ -1606,31 +1772,48 @@ void rb_served_init(void)
 
 uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *members, size_t members_len)
 {
+    requireGuiThread("rb_served_object");
     rb_class *cls = rb_class_new(name, name_len);
+    auto *served = new Served{cls, serving().objects++}; // Lives until the exit, as the object does.
     const auto declare = [cls](const QByteArray &text, auto function, auto... more) {
         function(cls, reinterpret_cast<const uint8_t *>(text.constData()), size_t(text.size()), more...);
     };
+    std::vector<QByteArray> modelNames;
     for (const QByteArray &part : bytes(members, members_len).split(';')) {
         QByteArray member = part.trimmed();
-        if (member.contains('(')) {
+        const auto starts = [&member](const char *word) {
+            if (!member.startsWith(word))
+                return false;
+            member = member.mid(qsizetype(strlen(word))).trimmed();
+            return true;
+        };
+        if (starts("signal ")) {
+            declare(member, rb_class_signal);
+            const Decl &signal = cls->declaredSignals.back();
+            for (const Param &param : signal.params)
+                servedType(param.type, signal.signature());
+        } else if (starts("model ")) {
+            modelNames.emplace_back();
+            served->models.push_back(
+                makeServedModel(served, uint32_t(served->models.size()), member, modelNames.back()));
+        } else if (member.contains('(')) {
             declare(member, rb_class_method);
             const Decl &method = cls->methods.back();
-            if (method.params.size() > 1)
-                fail("served method takes more than one argument", method.signature());
-            servedType(method.result, method.signature(), false);
+            if (method.params.size() > Takes().size())
+                fail("served method takes more than four arguments", method.signature());
+            servedType(method.result, method.signature());
             for (const Param &param : method.params)
-                servedType(param.type, method.signature(), true);
+                servedType(param.type, method.signature());
         } else {
-            static const QByteArray prefix = "writable ";
-            const bool writable = member.startsWith(prefix);
-            if (writable)
-                member = member.mid(prefix.size()).trimmed();
+            const bool writable = starts("writable ");
             declare(member, rb_class_property, writable);
-            servedType(cls->properties.back().type, member, writable);
+            servedType(cls->properties.back().type, member);
         }
     }
+    served->properties = uint32_t(cls->properties.size());
+    for (const QByteArray &model : modelNames)
+        declare("object " + model, rb_class_property, false);
     rb_class_handlers(cls, servedRead, servedWrite, servedInvoke, nullptr);
-    auto *served = new Served{cls, serving().objects++}; // Lives until the exit, as the object does.
     served->object = rb_object_new(cls, served);
     rb_expose(name, name_len, served->object);
     return served->id;
@@ -1658,21 +1841,14 @@ bool rb_served_next(rb_event *event)
     if (s.wants != RB_NOTHING)
         fail("event was not answered", "rb_served_next");
     s.event = event;
-    s.takes = RB_NOTHING;
+    s.takes = {};
+    s.pushed.reset();
     s.onQtStack = true;
     if (!s.running) {
         s.running = true;
-        const size_t guard = size_t(sysconf(_SC_PAGESIZE));
-        void *stack = mmap(nullptr, kServedStack + guard, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
-        if (stack == MAP_FAILED || mprotect(stack, guard, PROT_NONE) != 0 || getcontext(&s.qt) != 0)
-            fail("no memory for Qt's stack", "rb_served_next");
-        s.qt.uc_stack.ss_sp = static_cast<char *>(stack) + guard;
-        s.qt.uc_stack.ss_size = kServedStack;
-        s.qt.uc_link = &s.program;
-        makecontext(&s.qt, serveQt, 0);
+        s.qt = makeQtStack();
     }
-    swapcontext(&s.program, &s.qt);
+    rb_switch_stack(&s.program, s.qt);
     if (s.ended)
         *event = {};
     return !s.ended;
@@ -1685,20 +1861,38 @@ uint8_t rb_served_status(void)
     return uint8_t(serving().status);
 }
 
-bool rb_event_bool(const rb_event *event)
+bool rb_event_bool(const rb_event *event, uint32_t index)
 {
-    requireTakes(event, RB_BOOL, "rb_event_bool");
-    return rb_arg_bool(serving().args, 0);
+    return rb_arg_bool(requireTakes(event, index, RB_BOOL, "rb_event_bool"), index);
 }
 
-int32_t rb_event_int(const rb_event *event)
+int32_t rb_event_int(const rb_event *event, uint32_t index)
 {
-    requireTakes(event, RB_INT, "rb_event_int");
-    return int32_t(rb_arg_int(serving().args, 0)); // QML's int has 32 bits.
+    return int32_t(rb_arg_int(requireTakes(event, index, RB_INT, "rb_event_int"), index)); // QML's int has 32 bits.
+}
+
+double rb_event_double(const rb_event *event, uint32_t index)
+{
+    return rb_arg_double(requireTakes(event, index, RB_DOUBLE, "rb_event_double"), index);
+}
+
+size_t rb_event_string_len(const rb_event *event, uint32_t index)
+{
+    return rb_arg_string_len(requireTakes(event, index, RB_STRING, "rb_event_string_len"), index);
+}
+
+size_t rb_event_string(const rb_event *event, uint32_t index, uint8_t *buf, size_t buf_len)
+{
+    return rb_arg_string(requireTakes(event, index, RB_STRING, "rb_event_string"), index, buf, buf_len);
 }
 
 void rb_reply_bool(rb_event *event, bool value) { rb_ret_bool(requireWants(event, RB_BOOL, "rb_reply_bool"), value); }
 void rb_reply_int(rb_event *event, int32_t value) { rb_ret_int(requireWants(event, RB_INT, "rb_reply_int"), value); }
+
+void rb_reply_double(rb_event *event, double value)
+{
+    rb_ret_double(requireWants(event, RB_DOUBLE, "rb_reply_double"), value);
+}
 
 void rb_reply_string(rb_event *event, const uint8_t *utf8, size_t len)
 {
@@ -1712,13 +1906,16 @@ void rb_reply_default(rb_event *event)
         fail("event was changed", "rb_reply_default");
     if (s.wants == RB_NOTHING)
         return;
+    static const char *const kinds[] = {"property", "property", "method", "the rows of model", "a role of model"};
     qWarning("rattlebridge: no reply for %s %u of served object %u, so QML gets a default",
-             event->kind == RB_READ ? "property" : "method", event->member, event->object);
+             kinds[qMin<uint32_t>(event->kind, RB_DATA)], event->member, event->object);
     switch (s.wants) {
     case RB_BOOL:
         return rb_reply_bool(event, false);
     case RB_INT:
         return rb_reply_int(event, 0);
+    case RB_DOUBLE:
+        return rb_reply_double(event, 0);
     default:
         return rb_reply_string(event, nullptr, 0);
     }
@@ -1726,9 +1923,56 @@ void rb_reply_default(rb_event *event)
 
 void rb_event_notify(const rb_event *event, uint32_t property)
 {
-    if (property >= event->properties || !serving().object)
+    const Served &served = servedBy("rb_event_notify");
+    if (property >= event->properties || property >= served.properties)
         fail("event's object has no such property", "rb_event_notify");
-    rb_notify(serving().object, property);
+    rb_notify(served.object, property);
+}
+
+void rb_event_model_reset(const rb_event *event, uint32_t model)
+{
+    rb_model_reset(servedModel(event, model, "rb_event_model_reset"));
+}
+
+void rb_event_model_changed(const rb_event *event, uint32_t model, uint64_t first_row, uint64_t last_row)
+{
+    rb_model_changed(servedModel(event, model, "rb_event_model_changed"), first_row, last_row);
+}
+
+void rb_event_push_bool(const rb_event *, bool value) { rb_push_bool(&pushed(), value); }
+void rb_event_push_int(const rb_event *, int32_t value) { rb_push_int(&pushed(), value); }
+void rb_event_push_double(const rb_event *, double value) { rb_push_double(&pushed(), value); }
+
+void rb_event_push_string(const rb_event *, const uint8_t *utf8, size_t len)
+{
+    rb_push_string(&pushed(), utf8, len);
+}
+
+// A verdict assumes that this returns, so a signal that doesn't fit is a warning and not an abort.
+bool rb_event_emit(const rb_event *event, uint32_t signal)
+{
+    pushed();
+    const std::unique_ptr<rb_args> args = std::move(serving().pushed);
+    const Served *served = serving().served;
+    const auto fitsSignal = [&] {
+        if (!served || signal >= served->cls->declaredSignals.size())
+            return false;
+        const auto &params = served->cls->declaredSignals[signal].params;
+        if (params.size() != args->values.size())
+            return false;
+        for (size_t i = 0; i < params.size(); ++i) {
+            if (!fits(params[i].type, args->values[i]))
+                return false;
+        }
+        return true;
+    };
+    if (!fitsSignal()) {
+        qWarning("rattlebridge: served object %u has no signal %u that takes what was pushed, so none is emitted",
+                 event->object, signal);
+        return false;
+    }
+    rb_emit(served->object, signal, new rb_args(*args));
+    return true;
 }
 
 } // extern "C"

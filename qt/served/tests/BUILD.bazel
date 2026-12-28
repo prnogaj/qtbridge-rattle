@@ -1,0 +1,15 @@
+"""every: a program with each kind of member that a served object can have."""
+
+load("//bazel:defs.bzl", "qml_test", "rattle_qt_proved_app")
+
+rattle_qt_proved_app(
+    name = "every",
+    uri = "every",
+)
+
+qml_test(
+    name = "every_test",
+    size = "small",
+    check = "qml/Main.qml",
+    program = ":every",
+)
