@@ -169,6 +169,7 @@ Window {
                 }
             }
 
+            // layout: may overlap the pictures, whose border it is
             Item {
                 id: divider
 
@@ -186,6 +187,7 @@ Window {
                     height: parent.height
                     color: Theme.text
                 }
+                // layout: may overlap the line, which it is the handle of
                 Rectangle {
                     anchors.centerIn: parent
                     width: 32
@@ -213,6 +215,7 @@ Window {
                 }
             }
 
+            // layout: may overlap the pictures' edge: its outlined text is legible on them and beside them
             Row {
                 visible: reference.visible
                 anchors {
@@ -258,6 +261,7 @@ Window {
             }
 
             // Where the render is.
+            // layout: may overlap the picture's edge: it has a background of its own
             Rectangle {
                 visible: root.hasPicture || Tracer.busy
                 anchors {

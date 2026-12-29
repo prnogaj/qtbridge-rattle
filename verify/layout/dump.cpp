@@ -12,6 +12,10 @@
 //   - for each size of $VERIFY_SIZES ("1100x820 1400x900"), or else for the corners and the middle of
 //     that range, the geometry that Qt gives each item.
 //
+// $VERIFY_STATES is a file whose root is a LayoutStates, where each function without parameters is a
+// state of the window: `states` lists them. With $VERIFY_STATE set to one, the window is put into it
+// first.
+//
 // A binding's leaves are other items' geometry, or values. A part of a binding that has no geometry
 // in it, or that this can't read as arithmetic, is a value: Qt evaluates it at each size, and the
 // checker takes it for a constant only if it never changes.
@@ -49,6 +53,8 @@
 #include <QtQuick/private/qquickitem_p.h>
 #include <QtQuickLayouts/private/qquicklayout_p.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <tuple>
@@ -63,8 +69,10 @@ constexpr int kMostChildren = 200;
 
 const char *const kGeometry[] = {"x", "y", "width", "height", "implicitWidth", "implicitHeight"};
 
-bool isGeometry(const QString &name)
+bool isGeometry(const QObject *object, const QString &name)
 {
+    if (object->inherits("QQuickImage") && (name == QLatin1String("paintedWidth") || name == QLatin1String("paintedHeight")))
+        return true;
     for (const char *known : kGeometry) {
         if (name == QLatin1String(known))
             return true;
@@ -120,9 +128,12 @@ class Dump {
 public:
     explicit Dump(QQuickWindow *window) : m_window(window) {}
 
+    // Only finds the items: enough for `sample`.
+    void find() { add(m_window->contentItem(), -1); }
+
     void items()
     {
-        add(m_window->contentItem(), -1);
+        find();
         // Bindings may name any item, so they are read once all have numbers.
         for (int i = 0; i < int(m_items.size()); ++i)
             m_described.append(describe(i));
@@ -140,9 +151,13 @@ public:
             }
             QJsonObject at{{"x", item->x()}, {"y", item->y()}, {"width", item->width()}, {"height", item->height()},
                            {"implicitWidth", item->implicitWidth()}, {"implicitHeight", item->implicitHeight()},
-                           {"visible", item->isVisible()}, {"children", int(item->childItems().size())}};
+                           {"visible", item->isVisible()}, {"opacity", item->opacity()}, {"children", int(item->childItems().size())}};
             if (qobject_cast<QQuickLayout *>(item->parentItem()))
                 at["hints"] = hints(item);
+            if (item->inherits("QQuickImage")) {
+                at["paintedWidth"] = item->property("paintedWidth").toDouble();
+                at["paintedHeight"] = item->property("paintedHeight").toDouble();
+            }
             geometry.append(at);
         }
         QJsonArray values;
@@ -227,7 +242,7 @@ private:
         QQuickItem *item = m_items[index];
         const auto *extra = QQuickItemPrivate::get(item);
         QJsonObject out{{"parent", m_parents[index]}, {"type", typeName(item)}, {"kind", kind(item)},
-                        {"opacity", item->opacity()}, {"clip", item->clip()},
+                        {"clip", item->clip()},
                         {"widthSet", extra->widthValid()}, {"heightSet", extra->heightValid()},
                         {"read", int(item->childItems().size()) == childrenRead(index)}};
         if (QQmlContext *context = qmlContext(item)) {
@@ -239,6 +254,9 @@ private:
         if (data && data->outerContext && data->lineNumber) {
             out["file"] = data->outerContext->urlString();
             out["line"] = data->lineNumber;
+            const QString allowed = allowance(data->outerContext->urlString(), data->lineNumber);
+            if (!allowed.isEmpty())
+                out["may"] = allowed;
         }
         QJsonObject bindings;
         for (const char *name : kGeometry) {
@@ -253,6 +271,20 @@ private:
         if (qobject_cast<QQuickLayout *>(item->parentItem()))
             describeAttached(item, out);
         return out;
+    }
+
+    // What a comment `// layout: may ...` lets an item do, on its first line or the one above.
+    QString allowance(const QString &url, int line)
+    {
+        const QStringList lines = parsed(url)->text.split('\n');
+        for (int number : {line, line - 1}) {
+            const QString text = lines.value(number - 1);
+            const qsizetype at = text.indexOf(QLatin1String("// layout: may "));
+            // One at the end of a line above is about what is on that line.
+            if (at >= 0 && (number == line || text.trimmed().startsWith(QLatin1String("//"))))
+                return text.mid(at + 15).trimmed();
+        }
+        return {};
     }
 
     int childrenRead(int index) const
@@ -300,8 +332,8 @@ private:
         QJsonObject varies;
         for (const char *name : {"spacing", "rowSpacing", "columnSpacing", "columns", "rows", "flow", "layoutDirection",
                                  "padding", "leftPadding", "topPadding", "rightPadding", "bottomPadding", "wrapMode",
-                                 "elide", "leftInset", "topInset", "rightInset", "bottomInset",
-                                 "uniformCellWidths", "uniformCellHeights", "uniformCellSizes"}) {
+                                 "elide", "fontSizeMode", "leftInset", "topInset", "rightInset", "bottomInset",
+                                 "fillMode", "uniformCellWidths", "uniformCellHeights", "uniformCellSizes"}) {
             const QVariant value = item->property(name);
             bool isNumber = false;
             const double number = value.toDouble(&isNumber);
@@ -594,7 +626,7 @@ private:
             return {};
         if (object == m_window && (name == QLatin1String("width") || name == QLatin1String("height")))
             return {{"window", name}};
-        if (isGeometry(name) && indexOf(object) >= 0)
+        if (isGeometry(object, name) && indexOf(object) >= 0)
             return {{"item", indexOf(object)}, {"property", name}};
         // A property that is itself bound to geometry.
         if (scope.depth < 10) {
@@ -616,6 +648,113 @@ private:
 
 } // namespace
 
+// The states of a window, for a program's tests/<name>_states.qml.
+class LayoutStates : public QObject {
+    Q_OBJECT
+    // The program's window.
+    Q_PROPERTY(QObject *window READ window NOTIFY windowChanged)
+    // A state that takes time to reach sets this to false, and to true when it is there.
+    Q_PROPERTY(bool ready MEMBER m_ready NOTIFY readyChanged)
+    Q_PROPERTY(QQmlListProperty<QObject> data READ data)
+    Q_CLASSINFO("DefaultProperty", "data")
+public:
+    using QObject::QObject;
+
+    QObject *window() const { return m_window; }
+    void setWindow(QQuickWindow *window)
+    {
+        m_window = window;
+        emit windowChanged();
+    }
+    // Whether the state is there, with what it waits for on the screen.
+    bool reached() const
+    {
+        if (!m_ready)
+            return false;
+        const auto items = shown();
+        return std::all_of(m_awaited.begin(), m_awaited.end(), [&items](const QString &text) {
+            return std::any_of(items.begin(), items.end(), [&text](const QQuickItem *item) {
+                return item->opacity() > 0 && item->property("text").toString().startsWith(text);
+            });
+        });
+    }
+    QQmlListProperty<QObject> data() { return {this, &m_data}; }
+
+    QStringList names() const
+    {
+        QStringList names;
+        const QMetaObject *type = metaObject();
+        for (int i = staticMetaObject.methodCount(); i < type->methodCount(); ++i) {
+            const QMetaMethod method = type->method(i);
+            if (method.methodType() != QMetaMethod::Signal && method.parameterCount() == 0)
+                names.append(QString::fromUtf8(method.name()));
+        }
+        return names;
+    }
+
+    // Presses the button with this text.
+    Q_INVOKABLE void press(const QString &text)
+    {
+        for (QQuickItem *item : shown()) {
+            if (item->inherits("QQuickAbstractButton") && item->property("text").toString() == text) {
+                QMetaObject::invokeMethod(item, "click");
+                return;
+            }
+        }
+        qmlEngine(this)->throwError(QStringLiteral("no button says '%1'").arg(text));
+    }
+
+    // Gives each Text that says `text` another, which stays: such as the longest it can get.
+    Q_INVOKABLE void replace(const QString &text, const QString &by)
+    {
+        int count = 0;
+        for (QQuickItem *item : shown()) {
+            if (item->inherits("QQuickText") && item->property("text").toString() == text)
+                count += item->setProperty("text", by);
+        }
+        if (!count)
+            qmlEngine(this)->throwError(QStringLiteral("no Text says '%1'").arg(text));
+    }
+
+    // The state isn't there until something shows a text that starts like this. If nothing ever
+    // does, that is a failure: so a state can't pass by not showing what it is about.
+    Q_INVOKABLE void waitFor(const QString &text) { m_awaited.append(text); }
+
+    // Gives focus to the first item of a type, such as "Board".
+    Q_INVOKABLE void focus(const QString &type)
+    {
+        for (QQuickItem *item : shown()) {
+            if (QString::fromLatin1(item->metaObject()->className()).section("_QML", 0, 0) == type) {
+                item->forceActiveFocus(Qt::TabFocusReason);
+                return;
+            }
+        }
+        qmlEngine(this)->throwError(QStringLiteral("nothing shown is a '%1'").arg(type));
+    }
+
+signals:
+    void windowChanged();
+    void readyChanged();
+
+private:
+    QList<QQuickItem *> shown() const
+    {
+        QList<QQuickItem *> items{m_window->contentItem()};
+        for (qsizetype i = 0; i < items.size(); ++i) {
+            for (QQuickItem *child : items[i]->childItems()) {
+                if (child->isVisible())
+                    items.append(child);
+            }
+        }
+        return items;
+    }
+
+    QQuickWindow *m_window = nullptr;
+    QList<QObject *> m_data;
+    QStringList m_awaited;
+    bool m_ready = true;
+};
+
 class LayoutDump : public QObject {
     Q_OBJECT
 public:
@@ -625,24 +764,60 @@ public:
     }
 
 private:
-    // Runs the event loop until the window has this size and nothing in it has moved for a while.
+    // Runs the event loop until the window has this size and nothing in it has moved for a while,
+    // in which it drew some frames: animations go forward with those, however slowly they come.
     static bool settle(QQuickWindow *window, const QSize &size, Dump *dump)
     {
         window->resize(size);
+        std::atomic<int> frames = 0;
+        QObject scope;
+        connect(window, &QQuickWindow::frameSwapped, &scope, [&frames] { ++frames; }, Qt::DirectConnection);
         QElapsedTimer total;
         total.start();
         QElapsedTimer still;
         still.start();
         QByteArray before;
-        while (total.elapsed() < 10000) {
+        while (total.elapsed() < 20000) {
+            window->update();
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             const QByteArray now = dump ? QJsonDocument(dump->sample()).toJson(QJsonDocument::Compact) : QByteArray();
-            if (now != before || window->size() != size)
+            if (now != before || window->size() != size) {
                 still.restart();
+                frames = 0;
+            }
             before = now;
-            if (still.elapsed() > 400)
+            if (still.elapsed() > 400 && frames > 3)
                 return true;
         }
+        return false;
+    }
+
+    static bool enter(LayoutStates &states, const QString &name, QQuickWindow *window)
+    {
+        bool failed = false;
+        // The program's own warnings, such as of a picture that isn't there, are no failure of the state.
+        const QUrl file = qmlContext(&states)->baseUrl();
+        const auto watch = connect(qmlEngine(&states), &QQmlEngine::warnings, &states,
+                                   [&failed, file](const QList<QQmlError> &errors) {
+            for (const QQmlError &error : errors)
+                failed = failed || error.url() == file;
+        });
+        if (!QMetaObject::invokeMethod(&states, name.toUtf8().constData()))
+            failed = true;
+        QElapsedTimer total;
+        total.start();
+        while (!failed && !states.reached() && total.elapsed() < 60000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 50);
+        disconnect(watch);
+        if (failed || !states.reached()) {
+            qWarning("layout: the state %s %s", qPrintable(name), failed ? "can't be set up" : "isn't ready after a minute");
+            return false;
+        }
+        Dump items(window);
+        items.find();
+        if (settle(window, window->size(), &items))
+            return true;
+        qWarning("layout: the window doesn't come to rest in the state %s", qPrintable(name));
         return false;
     }
 
@@ -657,6 +832,23 @@ private:
             return 2;
         }
         settle(window, window->size(), nullptr);
+        QStringList states;
+        std::unique_ptr<QObject> made;
+        const QString file = qEnvironmentVariable("VERIFY_STATES");
+        if (!file.isEmpty()) {
+            QQmlComponent source(qmlEngine(this), QUrl::fromLocalFile(file));
+            made.reset(source.create());
+            auto *all = qobject_cast<LayoutStates *>(made.get());
+            if (!all) {
+                qWarning("layout: %s is no LayoutStates: %s", qPrintable(file), qPrintable(source.errorString()));
+                return 2;
+            }
+            all->setWindow(window);
+            states = all->names();
+            const QString state = qEnvironmentVariable("VERIFY_STATE");
+            if (!state.isEmpty() && !enter(*all, state, window))
+                return 2;
+        }
         const auto range = Dump::range(window);
         QList<QSize> sizes;
         for (const QString &text : qEnvironmentVariable("VERIFY_SIZES").split(' ', Qt::SkipEmptyParts)) {
@@ -681,7 +873,9 @@ private:
         QFile out(qEnvironmentVariable("VERIFY_OUT"));
         if (!out.open(QIODevice::WriteOnly))
             return 2;
-        out.write(QJsonDocument(dump.result(samples, range)).toJson());
+        QJsonObject result = dump.result(samples, range);
+        result["states"] = QJsonArray::fromStringList(states);
+        out.write(QJsonDocument(result).toJson());
         window->hide();
         return 0;
     }
@@ -692,7 +886,11 @@ class VerifyLayoutPlugin : public QQmlExtensionPlugin {
     // QQmlExtensionInterface_iid, which moc could read only with Qt's headers.
     Q_PLUGIN_METADATA(IID "org.qt-project.Qt.QQmlExtensionInterface")
 public:
-    void registerTypes(const char *uri) override { qmlRegisterType<LayoutDump>(uri, 1, 0, "LayoutDump"); }
+    void registerTypes(const char *uri) override
+    {
+        qmlRegisterType<LayoutDump>(uri, 1, 0, "LayoutDump");
+        qmlRegisterType<LayoutStates>(uri, 1, 0, "LayoutStates");
+    }
 };
 
 #include "verify/layout/dump_moc.h"

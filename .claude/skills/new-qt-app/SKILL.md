@@ -35,6 +35,7 @@ qml_test(
 )
 
 # The window's layout, proved for every size it can have. It needs a minimumWidth and minimumHeight.
+# For other states than the one it opens in, add states = "tests/<name>_states.qml" (docs/verification.md).
 qml_layout_test(
     name = "layout_test",
     size = "small",

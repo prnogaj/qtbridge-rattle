@@ -1,0 +1,32 @@
+import QtQuick.tooling 1.2
+
+// What dump.cpp registers, for qmllint.
+Module {
+    Component {
+        name: "LayoutStates"
+        prototype: "QObject"
+        defaultProperty: "data"
+        exports: ["VerifyLayout/LayoutStates 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "window"; type: "QVariant"; isReadonly: true }
+        Property { name: "ready"; type: "bool" }
+        Property { name: "data"; type: "QObject"; isList: true; isReadonly: true }
+        Method {
+            name: "press"
+            Parameter { name: "text"; type: "QString" }
+        }
+        Method {
+            name: "replace"
+            Parameter { name: "text"; type: "QString" }
+            Parameter { name: "by"; type: "QString" }
+        }
+        Method {
+            name: "focus"
+            Parameter { name: "type"; type: "QString" }
+        }
+        Method {
+            name: "waitFor"
+            Parameter { name: "text"; type: "QString" }
+        }
+    }
+}

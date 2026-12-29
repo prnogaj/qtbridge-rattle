@@ -16,9 +16,20 @@ qml_test(
     program = ":tracer",
 )
 
+# A blank picture (PBM, whatever its name says) of the size of Embree's, for the comparison. Rattle
+# doesn't let other repositories' targets use its own.
+genrule(
+    name = "pictures",
+    outs = ["tests/rattle/examples/ray_tracer/stairs-embree.jpg"],
+    cmd = "{ printf 'P4\\n1280 720\\n'; head -c 115200 /dev/zero; } > $@",
+)
+
 # The window's layout, proved for every size it can have.
 qml_layout_test(
     name = "layout_test",
-    size = "small",
+    size = "medium",
+    data = [":pictures"],
+    folders = {"RB_RATTLE_DIR": "tests/rattle"},
     program = ":tracer",
+    states = "tests/tracer_states.qml",
 )

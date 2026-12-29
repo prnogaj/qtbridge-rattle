@@ -43,6 +43,11 @@ cp demos/common/qml/*.qml "$tmp/common/"
   done
 } >"$tmp/common/qmldir"
 
+# What a program's tests/<name>_states.qml imports, as types only.
+mkdir "$tmp/VerifyLayout"
+cp verify/layout/plugins.qmltypes "$tmp/VerifyLayout/"
+printf 'module VerifyLayout\ntypeinfo plugins.qmltypes\n' >"$tmp/VerifyLayout/qmldir"
+
 # Each program's backend, as an import folder of its module's URI (the `uri` of its rattle_qt_app or rattle_qt_proved_app, or by
 # default its folder's name).
 while read -r build; do

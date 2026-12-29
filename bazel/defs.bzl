@@ -24,7 +24,7 @@ def qml_test(name, program, check, **kwargs):
         **kwargs
     )
 
-def qml_layout_test(name, program, uri = None, **kwargs):
+def qml_layout_test(name, program, uri = None, states = None, folders = {}, data = [], **kwargs):
     """Proves that a program's window holds its layout at every size it can have.
 
     From the window's minimum size to its maximum (or 3840 x 2160), no item sticks out of its
@@ -35,14 +35,23 @@ def qml_layout_test(name, program, uri = None, **kwargs):
       name: the test.
       program: the program, a rattle_qt_app or a rattle_qt_proved_app.
       uri: its QML module's URI, as the program has it.
+      states: a .qml file of this package whose root is a LayoutStates: each of its functions puts
+        the window into a state to prove too, besides the one it opens in.
+      folders: environment variables for the program that name folders of this package, such as
+        {"PICTURES": "tests/pictures"}. They get absolute paths. `data` has the files in them.
+      data: files that the program needs.
       **kwargs: for sh_test, such as size or tags.
     """
     uri = uri or native.package_name().split("/")[-1]
+    files = [states] if states else []
     sh_test(
         name = name,
         srcs = [Label("//verify/layout:check.py")],
-        args = _LAYOUT_ARGS + ["--source=qrc:/qt/qml/%s/Main.qml" % uri.replace(".", "/"), "$(rootpath %s)" % program],
-        data = _LAYOUT_DATA + [program],
+        args = _LAYOUT_ARGS + [
+            "--folder=%s=%s/%s" % (variable, native.package_name(), folder)
+            for variable, folder in folders.items()
+        ] + ["--states=$(rootpath %s)" % file for file in files] + ["--source=qrc:/qt/qml/%s/Main.qml" % uri.replace(".", "/"), "$(rootpath %s)" % program],
+        data = _LAYOUT_DATA + [program] + files + data,
         **kwargs
     )
 

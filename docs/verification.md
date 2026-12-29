@@ -104,6 +104,7 @@ qml_layout_test(
     name = "layout_test",
     size = "small",
     program = ":life",
+    states = "tests/life_states.qml",
 )
 ```
 
@@ -119,6 +120,43 @@ A pixel either way is let through, since layouts round to whole pixels. A window
 wrong: Main.qml:180 ColumnLayout sticks out of Main.qml:120 RowLayout up or down at 1100x820; a minimum height of 914 would do
 ```
 
+Some items overlap others by design, such as a label over a picture's edge. A comment on the item's first line, or alone on the line above, allows that, and should say why: `// layout: may overlap the picture's edge: it has a background of its own`. There are `may overlap`, `may stick out` and `may be smaller`. An item in a parent with `clip: true` may stick out of it without one.
+
+### States
+
+A window is proved as it opens, and in each state that `states` names: a QML file whose root is a `LayoutStates`, where each function without parameters puts the window into one.
+
+```qml
+import VerifyLayout
+import life
+
+LayoutStates {
+    // The longest note over the board.
+    function toast() {
+        waitFor("Settled");
+        window.toast = "Settled into a period-60 oscillation at generation 2147483647";
+    }
+
+    function walls() {
+        Life.wrap = !Life.wrap;
+        replace("Play", "Pause");
+    }
+}
+```
+
+Each state gets a program of its own, so they don't affect one another. A state can use the backend's objects, and has:
+
+| | |
+|---|---|
+| `window` | The program's window, with its properties and functions. |
+| `press(text)` | Presses the button that says this. |
+| `replace(text, by)` | Changes each Text that says `text`, for good. Use it for the longest text that a place can get. |
+| `focus(type)` | Gives focus to the first item of a type, such as `"Board"`. |
+| `waitFor(text)` | The state isn't there until something shows a text that starts like this. |
+| `ready` | Set it to `false`, and to `true` later, in a state that takes time, as a render does. |
+
+A state fails if it can't be set up, isn't there after a minute, doesn't come to rest, or looks just as the window opens. Use `waitFor` for what the state is about, so that it can't pass by not showing it. A state has to keep still for a few seconds, while the checker looks at it at each size: set what a timer would take back, as `toast` does above.
+
 ### How it works
 
 [verify/layout/dump.cpp](../verify/layout/dump.cpp) loads the window inside the program, offscreen, and writes down what gives each item its geometry: bindings as arithmetic, anchors, Layout hints, positioners, and the height of each wrapping text at each width. [verify/layout/check.py](../verify/layout/check.py) turns that into equations in the window's width and height, with the rules by which Qt Quick Layouts share out room, and has Z3 look for a size with a fault. If none exists, that is the proof.
@@ -127,16 +165,17 @@ The equations are this repo's account of Qt, so the test checks them too, and fa
 
 - Qt's own geometry at the corners and the middle of the range has to satisfy them (`Qt differs from the equations`);
 - they need a solution at sizes all over the range, since without one they would prove anything;
-- a size that Z3 finds is tried in Qt. If the fault doesn't show there, the property is `not proved`, and `no equation for` lists what the checker couldn't read. Usually that is a size that a JS function works out: write it as a binding.
+- a size that Z3 finds is tried in Qt. If the fault doesn't show there, the property is `not proved`, and `no equation for` lists what the checker couldn't read. Usually that is a size that a JS function works out: write it as a binding. An item that shows at some sizes and not at others isn't proved either.
 
 ### What it doesn't cover
 
-- **Other states.** The proof is about the window as it opens: its texts, its models, its fonts, and what is visible then. A longer text, or an item that shows later, isn't covered.
+- **States that nobody listed.** Each proof is about the texts, the models, the fonts and the items of one state. The checker doesn't know which states a program has.
+- **Text with `fontSizeMode`** may be narrower than what is in it, since it shrinks to fit.
 - **What scrolls.** Items in a Flickable, a ListView among them, aren't looked at.
 - **Values that seem constant.** What the checker has no equation for, but is the same at the corners and the middle of the range, is taken to be so at every size.
 - `scale`, `rotation` and what a Canvas or a Shape draws.
 
-`bazel test //verify/layout:cases_test` runs the checker on the windows in [verify/layout/tests](../verify/layout/tests). Each `// expect:` line there is how a line of the report starts. A new kind of item, or a new rule of Qt's, gets its equations in `check.py` and a place in `holds.qml`.
+`bazel test //verify/layout:cases_test` runs the checker on the windows in [verify/layout/tests](../verify/layout/tests). Each `// expect:` line there is how a line of the report starts, and `NAME_states.qml` has the states of `NAME.qml`. A new kind of item, or a new rule of Qt's, gets its equations in `check.py` and a place in `holds.qml`.
 
 ## Using it elsewhere
 

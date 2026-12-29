@@ -80,10 +80,11 @@ qml_layout_test(
     name = "layout_test",
     size = "small",
     program = ":life",
+    states = "tests/life_states.qml",
 )
 ```
 
-Proves that the program's window holds its layout at every size it can have: [Layout](verification.md#layout). `uri` is the program's, if it has one that isn't its package's last folder. The first such test fetches Z3, about 30 MB, from its release on GitHub ([bazel/z3.bzl](../bazel/z3.bzl)).
+Proves that the program's window holds its layout at every size it can have: [Layout](verification.md#layout). `states` is a QML file with [states](verification.md#states) to prove besides the one the window opens in. `folders` gives the program environment variables with the absolute paths of folders of the package, and `data` the files in them, as `demos/tracer` does for its pictures. `uri` is the program's, if it has one that isn't its package's last folder. The first such test fetches Z3, about 30 MB, from its release on GitHub ([bazel/z3.bzl](../bazel/z3.bzl)).
 
 ## How Qt is found
 

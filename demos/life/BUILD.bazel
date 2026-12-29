@@ -28,4 +28,5 @@ qml_layout_test(
     name = "layout_test",
     size = "small",
     program = ":life",
+    states = "tests/life_states.qml",
 )

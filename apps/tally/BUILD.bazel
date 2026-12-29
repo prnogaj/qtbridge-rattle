@@ -16,4 +16,5 @@ qml_layout_test(
     name = "layout_test",
     size = "small",
     program = ":tally",
+    states = "tests/tally_states.qml",
 )

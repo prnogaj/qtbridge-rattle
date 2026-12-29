@@ -21,10 +21,12 @@ If there is none, that is a proof, as far as the equations are what Qt does. So 
 
 Each of these fails the check, as a fault does.
 
-The proof is about the window as it is at the start: its texts, its models and what is visible then.
+The proof is about the window as it opens: its texts, its models and what is visible then. --states
+names a QML file with other states of it, and each is proved like that too, in a program of its own.
 """
 
 import argparse
+import concurrent.futures
 import json
 import math
 import os
@@ -145,13 +147,17 @@ class Model:
     def seen(self, index, name):
         return [sample["items"][index][name] for sample in self.samples if sample["items"][index]]
 
+    def shown_at(self, index):
+        """For each sample, whether the item can be seen."""
+        shown = self.seen(index, "visible")
+        while index >= 0:
+            shown = [so and opacity > 0 for so, opacity in zip(shown, self.seen(index, "opacity"))]
+            index = self.items[index]["parent"]
+        return shown
+
     def shown(self, index):
         """Whether an item can be seen, in every sample."""
-        while index >= 0:
-            if not all(self.seen(index, "visible")) or self.items[index]["opacity"] == 0:
-                return False
-            index = self.items[index]["parent"]
-        return True
+        return all(self.shown_at(index))
 
     def setting(self, index, name):
         """A spacing or a padding of an item."""
@@ -192,6 +198,8 @@ class Model:
             return {"x": 0.0, "y": 0.0, "width": "(to_real W)", "height": "(to_real H)"}.get(name, 0.0)
         if name.startswith("implicit"):
             return self.implicit(index, name)
+        if name.startswith("painted"):
+            return self.painted(index, name)
         axis = "x" if name in ("x", "width") else "y"
         size = SIDES[axis][0]
         above = self.items[parent]
@@ -286,6 +294,19 @@ class Model:
             return self.text_height(index)
         return self.constant(index, name)
 
+    def painted(self, index, name):
+        """The size of the picture in an Image, which its fillMode may keep in proportion."""
+        width, height = self.at(index, "width"), self.at(index, "height")
+        mode = self.items[index].get("fillMode")
+        if mode == 0:
+            return width if name == "paintedWidth" else height
+        wide, high = self.constant(index, "implicitWidth"), self.constant(index, "implicitHeight")
+        if mode != 1 or not wide or not high:
+            return self.constant(index, name)
+        if name == "paintedWidth":
+            return smallest(width, scale(height, wide / high))
+        return smallest(height, scale(width, high / wide))
+
     def text_height(self, index):
         """A wrapping text's, from the widths at which it was measured."""
         steps = self.items[index]["heights"]
@@ -364,7 +385,10 @@ class Model:
             a, b = terms if is_number(terms[1]) else terms[::-1]
             return scale(a, b) if is_number(b) else None
         if op == "/":
-            return scale(terms[0], 1 / terms[1]) if is_number(terms[1]) and terms[1] else None
+            if not is_number(terms[1]) or not terms[1]:
+                return None
+            # Exact: a rounded 1 / 55 would make 605 / 55 a little less than 11, which floor sees.
+            return terms[0] / terms[1] if is_number(terms[0]) else "(/ %s %s)" % (terms[0], text(terms[1]))
         if op in ("max", "min"):
             return (largest if op == "max" else smallest)(*terms) if terms else None
         if op == "abs":
@@ -714,28 +738,36 @@ def name(items, index):
 
 
 def faults(model):
-    """Each (what it says, the fault), about what can be seen."""
+    """Each (what it says, the fault), about what can be seen. A comment in the QML can allow one."""
     items = model.items
     shown = [model.shown(index) and item["kind"] != "Repeater" for index, item in enumerate(items)]
     for index, item in enumerate(items):
         if not shown[index] or item["parent"] < 0:
             continue
-        for axis, way in (("x", "sideways"), ("y", "up or down")):
+        may = item.get("may", "")
+        # What a parent clips, it cuts off on purpose.
+        inside = not items[item["parent"]]["clip"] and not may.startswith("stick out")
+        for axis, way in (("x", "sideways"), ("y", "up or down")) if inside else ():
             yield "%s sticks out of %s %s" % (name(items, index), name(items, item["parent"]), way), \
                 sticks_out(index, item["parent"], axis)
-        if item["kind"] in ("Text", "Control"):
-            wraps = item["kind"] == "Text" and (item.get("wrapMode") or item.get("elide", 3) != 3)
+        if item["kind"] in ("Text", "Control") and not may.startswith("be smaller"):
+            wraps = item["kind"] == "Text" and (item.get("wrapMode") or item.get("elide", 3) != 3 or item.get("fontSizeMode"))
             if not wraps:
                 yield "%s is narrower than what is in it" % name(items, index), squeezed(index, "width")
             yield "%s is lower than what is in it" % name(items, index), squeezed(index, "height")
         behind = items[item["parent"]].get("background")  # which everything in a control may overlap
         siblings = [other for other in model.children[item["parent"]]
-                    if other > index and shown[other] and behind not in (index, other)]
+                    if other > index and shown[other] and behind not in (index, other)
+                    and not may.startswith("overlap") and not items[other].get("may", "").startswith("overlap")]
         for other in siblings:
             yield "%s and %s overlap" % (name(items, index), name(items, other)), overlap(index, other)
 
 
 # ---- Z3 and Qt
+
+class Failure(Exception):
+    """Why nothing could be checked."""
+
 
 class Solver:
     def __init__(self, path):
@@ -750,20 +782,27 @@ class Solver:
         self.process.stdin.flush()
         answer = self.process.stdout.readline().strip()
         if not answer or answer.startswith("(error"):
-            sys.exit("layout: Z3 answered %r to %s" % (answer, question[:300]))
+            raise Failure("Z3 answered %r to %s" % (answer, question[:300]))
         return answer
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait()
 
     def size(self):
         """The window's size in what it found."""
         return tuple(int(self.ask("(eval %s)" % side)) for side in "WH")
 
 
-def run(options, sizes=()):
+def run(options, sizes=(), state=None):
     """The program's dump, with Qt's geometry at `sizes`."""
     with tempfile.TemporaryDirectory() as folder:
         out = os.path.join(folder, "layout.json")
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QML_IMPORT_PATH=os.path.dirname(os.path.dirname(os.path.abspath(options.plugin))),
-                   VERIFY_SOURCE=options.source, VERIFY_SIZES=" ".join("%dx%d" % size for size in sizes), VERIFY_OUT=out)
+                   VERIFY_SOURCE=options.source, VERIFY_SIZES=" ".join("%dx%d" % size for size in sizes), VERIFY_OUT=out,
+                   VERIFY_STATES=os.path.abspath(options.states) if options.states else "", VERIFY_STATE=state or "")
+        for variable, _, path in (setting.partition("=") for setting in options.folder):
+            env[variable] = os.path.abspath(path)
         program = [os.path.abspath(options.program)]
         if options.qml:
             program.append(os.path.abspath(options.dump))
@@ -771,7 +810,7 @@ def run(options, sizes=()):
             env["RB_LOAD_QML"] = os.path.abspath(options.dump)
         done = subprocess.run(program, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if done.returncode or not os.path.exists(out):
-            sys.exit("layout: %s ended with %d and no layout:\n%s" % (options.program, done.returncode, done.stdout))
+            raise Failure("%s ended with %d and no layout:\n%s" % (options.program, done.returncode, done.stdout))
         with open(out) as file:
             return json.load(file)
 
@@ -838,29 +877,21 @@ def remedy(solver, term, least, most):
     return "; a minimum %s would do" % " or ".join(enough) if enough else ""
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("program")
-    for option in ("z3", "plugin", "dump", "source"):
-        parser.add_argument("--" + option, required=True)
-    parser.add_argument("--qml", action="store_true", help="PROGRAM is Qt's qml tool")
-    parser.add_argument("--save", help="keep the equations in this file")
-    options = parser.parse_args()
-
-    dump = run(options)
+def prove(options, dump, state=None):
+    """What there is to say of the window in a state: the report's lines, and whether it holds."""
     model = Model(dump)
     asked = [(text_, fault, fault(Terms(model))) for text_, fault in faults(model)]
     least, most = dump["from"], dump["to"]
     bounds = ["(assert (<= %d %s %d))" % (low, side, high) for side, low, high in zip("WH", least, most)]
     lines = ["(set-option :produce-unsat-cores true)", "(set-option :timeout 20000)"] + model.lines + bounds
     if options.save:
-        with open(options.save, "w") as file:
+        with open(options.save + ("." + state if state else ""), "w") as file:
             file.write("\n".join(lines) + "\n")
     solver = Solver(options.z3)
     solver.tell(lines)
 
     bad = []
-    if not (dump["minimumWidth"] and dump["minimumHeight"]):
+    if not state and not (dump["minimumWidth"] and dump["minimumHeight"]):
         bad.append("the window has no minimum size (minimumWidth and minimumHeight), so it can be too small for anything")
     wrong = contradictions(solver, least, most) + disagreements(model, solver, dump["samples"])
     # Faults that Qt shows itself, then those that Z3 finds a size for.
@@ -881,28 +912,74 @@ def main():
             open_.append((what, fault, term, solver.size() if answer == "sat" else None))
         solver.tell(["(pop)"])
 
-    unproved = []
+    # An item that comes and goes with the size has no equations for that.
+    unproved = ["%s shows at some sizes and not at others, which this can't follow" % name(model.items, index)
+                for index, item in enumerate(model.items)
+                if any(model.shown_at(index)) and not model.shown(index) and model.shown(item["parent"])]
     sizes = sorted({size for *_, size in open_ if size})
     if sizes:
-        samples = run(options, sizes)["samples"]
-        wrong += [line for line in disagreements(model, solver, samples) if line not in wrong]
-        tried = {(sample["width"], sample["height"]): Numbers(sample) for sample in samples}
+        again = run(options, sizes, state)
+        if [item["type"] for item in again["items"]] != [item["type"] for item in model.items]:
+            raise Failure("the window has other items when it is opened again, so nothing can be tried in it")
+        wrong += [line for line in disagreements(model, solver, again["samples"]) if line not in wrong]
+        tried = {(sample["width"], sample["height"]): Numbers(sample) for sample in again["samples"]}
     for what, fault, term, size in open_:
         if size and fault(tried[size]):
             bad.append("%s at %dx%d%s" % (what, *size, remedy(solver, term, least, most)))
         else:
             unproved.append(what + (" (it doesn't at %dx%d, the size Z3 suggested)" % size if size else " (Z3 gave up)"))
+    solver.close()
 
-    print("%d items, windows from %dx%d to %dx%d: %d things proved, %d wrong, %d not proved"
-          % (len(model.items), *least, *most, proved, len(bad), len(unproved)))
+    where = " in " + state if state else ""
+    report = ["%s: %d items, windows from %dx%d to %dx%d: %d things proved, %d wrong, %d not proved"
+              % (state or "as it opens", len(model.items), *least, *most, proved, len(bad), len(unproved))]
     for heading, lines in (("wrong", bad), ("not proved", unproved), ("Qt differs from the equations", wrong)):
-        for line in lines:
-            print("%s: %s" % (heading, line))
+        report += ["%s%s: %s" % (heading, where, line) for line in lines]
     if unproved or wrong:
-        for index, prop in model.free:
-            if model.shown(index):
-                print("no equation for: %s's %s" % (name(model.items, index), prop))
-    return 1 if bad or unproved or wrong else 0
+        report += ["no equation%s for: %s's %s" % (where, name(model.items, index), prop)
+                   for index, prop in model.free if model.shown(index)]
+    return report, not (bad or unproved or wrong)
+
+
+def picture(dump):
+    """What of a dump tells one state from another."""
+    return [(item["type"], item.get("text")) for item in dump["items"]], \
+        [[item and {key: item[key] for key in ("x", "y", "width", "height", "visible", "opacity")} for item in sample["items"]]
+         for sample in dump["samples"]]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("program")
+    for option in ("z3", "plugin", "dump", "source"):
+        parser.add_argument("--" + option, required=True)
+    parser.add_argument("--states", help="a QML file whose root is a LayoutStates")
+    parser.add_argument("--folder", action="append", default=[], metavar="NAME=FOLDER",
+                        help="run PROGRAM with this environment variable, a folder's absolute path")
+    parser.add_argument("--qml", action="store_true", help="PROGRAM is Qt's qml tool")
+    parser.add_argument("--save", help="keep the equations in this file")
+    options = parser.parse_args()
+
+    def in_state(state):
+        dump = run(options, state=state)
+        report, holds = prove(options, dump, state)
+        if picture(dump) == picture(opening):
+            return report + ["wrong in %s: it looks just as the window opens, so it isn't a state of its own" % state], False
+        return report, holds
+
+    try:
+        opening = run(options)
+        if options.states and not opening["states"]:
+            raise Failure("%s has no states: functions without parameters" % options.states)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            results = [pool.submit(prove, options, opening)] + [pool.submit(in_state, state) for state in opening["states"]]
+            results = [result.result() for result in results]
+    except Failure as failure:
+        print("layout: %s" % failure)
+        return 2
+    for report, _ in results:
+        print("\n".join(report))
+    return 0 if all(holds for _, holds in results) else 1
 
 
 if __name__ == "__main__":

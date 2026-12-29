@@ -17,4 +17,5 @@ qml_layout_test(
     name = "layout_test",
     size = "small",
     program = ":hello",
+    states = "tests/hello_states.qml",
 )
