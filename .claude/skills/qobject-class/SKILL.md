@@ -96,7 +96,7 @@ fn render(&mut self, this: &Object, scene: String, width: i64) {
 
 - Workers may notify, emit, `publish_image` and change models. QML hears it on the GUI thread, on the next event-loop turn.
 - Workers must not make objects or models, or call `expose` or `App::load`: the bridge aborts.
-- Supersede old jobs with a ticket number in the shared state, as [demos/tracer/src/main.rt](../../../demos/tracer/src/main.rt) does.
+- Supersede old jobs with a ticket number in the shared state, and drop a stale job's results under its lock.
 
 ## Pictures
 
@@ -106,7 +106,7 @@ fn render(&mut self, this: &Object, scene: String, width: i64) {
 
 - Don't call `expose` or `App::load` inside a method: the bridge aborts. Return objects from methods or properties instead.
 - Don't keep `&mut` borrows of shared state across a call to code that might call back. The bridge never calls back during a method, but your own `RefCell`s still panic if borrowed twice.
-- Don't panic on QML's input. A panic aborts the whole program. Validate arguments and ignore or report bad ones (see `render`'s size check in the tracer).
+- Don't panic on QML's input. A panic aborts the whole program. Validate arguments and ignore or report bad ones.
 
 ## Then
 

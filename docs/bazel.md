@@ -10,7 +10,7 @@ load("//bazel:defs.bzl", "qml_module", "qml_test", "rattle_qt_app", "rattle_qt_p
 
 ```python
 rattle_qt_app(
-    name = "tracer",
+    name = "viewer",
     cc_deps = ["//demos/common:qml"],             # more QML modules, or C/C++ libraries
     deps = ["@rattle//examples/ray_tracer/fast"], # more Rattle crates
     o3 = True,                                    # anything else goes to rattle_binary
@@ -29,7 +29,7 @@ A Qt Quick program whose `main` is Rattle's: `src/main.rt` and the rest of `src/
 | `foreign_stack` | Bytes of stack for Qt, which runs on `main`'s stack under Rattle. Default `QT_FOREIGN_STACK`, 4 MiB, taken out of `ulimit -s`. |
 | `**kwargs` | Passed on to Rattle's `rattle_binary`, such as `o3` or `visibility`. |
 
-It makes `NAME_qml`, the program's QML module, and builds the program unproved: C calls into it, and Rattle proves only code that it alone calls. The crates the program uses keep their proofs, but their code runs at an unproved build's speed, about half a proved program's for the ray tracer ([troubleshooting.md](troubleshooting.md#slower-than-rattles-own-programs)).
+It makes `NAME_qml`, the program's QML module, and builds the program unproved: C calls into it, and Rattle proves only code that it alone calls. The crates the program uses keep their proofs, but an unproved build runs the reference code of an `asm fn` and not its machine code, so the ray tracer took twice as long in one ([troubleshooting.md](troubleshooting.md#slower-than-rattles-own-programs)).
 
 ## rattle_qt_proved_app
 
@@ -37,7 +37,7 @@ It makes `NAME_qml`, the program's QML module, and builds the program unproved: 
 rattle_qt_proved_app(name = "tally")
 ```
 
-A Qt Quick program with a verdict, which C never calls: see [Programs with a verdict](proved-programs.md). It takes what `rattle_qt_app` does, and uses the `served` crate in place of `qt`. Its proofs are in `proofs/`. `axioms` lists other foreign functions whose contracts the verdict may assume, besides `served`'s, and `NAME.verdict.axioms` is the list of them all.
+A Qt Quick program with a verdict, which C never calls: see [Programs with a verdict](proved-programs.md). It takes what `rattle_qt_app` does, and uses the `served` crate in place of `qt`. Its proofs are in `proofs/`. `axioms` lists other foreign functions whose contracts the verdict may assume, besides `served`'s, and `NAME.verdict.axioms` is the list of them all. `programs` lists programs that it runs with `served::program_output`, which are built with it. Then `NAME` is a link to `NAME_app`, whose verdict is `NAME_app.verdict`.
 
 ## qml_module
 
@@ -88,7 +88,7 @@ To change Qt, run `scripts/setup_bazel.sh` again, as `QT6_DIR=~/Qt/6.13.0/gcc_64
 
 [.bazelrc](../.bazelrc) sets:
 
-- `--norun_validations`: the programs are unproved, so checking the proofs of the crates they use, hours for the ray tracer, would add nothing to them. Drop it to check them.
+- `--norun_validations`: skips the proofs of Rattle's own crates that the programs use, which take hours for the ray tracer. `bazel test //...` still checks the proofs of this repo's crates. Pass `--run_validations` to check them all.
 - `--incompatible_strict_action_env`, so a change to your shell's `PATH` doesn't rebuild everything.
 - `--test_output=errors`.
 

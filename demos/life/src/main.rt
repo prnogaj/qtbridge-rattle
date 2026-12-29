@@ -1,205 +1,185 @@
 //! Conway's Game of Life: Rattle runs the rules, and Qt Quick draws them (qml/Main.qml).
 //!
-//! `World`, from the `life_rules` crate (rules/), has the rules and knows nothing of Qt. This
-//! answers what QML asks of `Life`: the board's numbers, its methods, and `cells`, a list model
-//! with a row per cell, by rows from the top left.
+//! `World`, from the `life_rules` crate (rules/), has the rules and knows nothing of Qt. `Life` is
+//! what QML sees of it: the board's numbers, its methods, and `cells`, a list model with a row per
+//! cell, by rows from the top left.
 //!
 //! The program has a verdict. Each event is answered once, with the type that it wants, before the
 //! next one. Once `main` has set it up, it never panics, and each answer ends.
 
+#![total]
+
 use life_rules::{Event as Course, World};
-use served::{Arg, Ask, Event};
+use served::Event;
 
-const MEMBERS: &[u8] = b"
-    int columns; int rows; int generation; int population; int births; int deaths;
-    writable bool wrap;
-    signal extinct(int generation);
-    signal settled(int generation, int period);
-    void step();
-    void clear();
-    void randomize(double density);
-    void toggle(int index);
-    void paint(int index, bool alive);
-    void place(string pattern);
-    void resize(int columns, int rows);
-    model cells(bool alive, int age, int trail)";
+ghost { from native.List use length };
 
-// The numbers of those members, each kind in its order. tests/life_check.qml checks them.
-const COLUMNS: u32 = 0;
-const ROWS: u32 = 1;
-const GENERATION: u32 = 2;
-const POPULATION: u32 = 3;
-const BIRTHS: u32 = 4;
-const DEATHS: u32 = 5;
-const WRAP: u32 = 6;
+#[derive(Drop)]
+struct Life {
+    world: World,
+}
 
-const EXTINCT: u32 = 0;
-const SETTLED: u32 = 1;
-
-const STEP: u32 = 0;
-const CLEAR: u32 = 1;
-const RANDOMIZE: u32 = 2;
-const TOGGLE: u32 = 3;
-const PAINT: u32 = 4;
-const PLACE: u32 = 5;
-const RESIZE: u32 = 6;
-
-const CELLS: u32 = 0;
-const ALIVE: u32 = 0;
-const AGE: u32 = 1;
-const TRAIL: u32 = 2;
+served::object! {
+    mod members;
+    Life {
+        properties {
+            columns: i32,
+            rows: i32,
+            generation: i32,
+            population: i32,
+            births: i32,
+            deaths: i32,
+        }
+        writable {
+            wrap: bool => set_wrap,
+        }
+        signals {
+            extinct(generation: i32),
+            settled(generation: i32, period: i32),
+        }
+        methods {
+            step(),
+            clear(),
+            randomize(density: f64),
+            toggle(index: i32),
+            paint(index: i32, alive: bool),
+            place(pattern: String),
+            resize(columns: i32, rows: i32),
+        }
+        models {
+            cells { alive: bool, age: i32, trail: i32 },
+        }
+    }
+}
 
 /// QML's int has 32 bits and a sign, so a larger number is given as the largest.
-#[total]
 fn int(n: u32) -> i32 {
     if n > i32::MAX as u32 { i32::MAX } else { n as i32 }
 }
 
 /// The same for a size.
-#[total]
 fn size(n: usize) -> i32 {
     if n > i32::MAX as usize { i32::MAX } else { n as i32 }
 }
 
-/// An int property's value.
-#[total]
-fn number(world: &World, property: u32) -> Option<i32> {
-    match property {
-        COLUMNS => Some(size(world.columns())),
-        ROWS => Some(size(world.rows())),
-        GENERATION => Some(int(world.generation())),
-        POPULATION => Some(int(world.population())),
-        BIRTHS => Some(int(world.births())),
-        DEATHS => Some(int(world.deaths())),
-        _ => None,
+impl Life {
+    fn columns(&self) -> i32 {
+        size(self.world.columns())
+    }
+
+    fn rows(&self) -> i32 {
+        size(self.world.rows())
+    }
+
+    fn generation(&self) -> i32 {
+        int(self.world.generation())
+    }
+
+    fn population(&self) -> i32 {
+        int(self.world.population())
+    }
+
+    fn births(&self) -> i32 {
+        int(self.world.births())
+    }
+
+    fn deaths(&self) -> i32 {
+        int(self.world.deaths())
+    }
+
+    fn wrap(&self) -> bool {
+        self.world.wrap()
+    }
+
+    fn set_wrap(&mut self, event: &Event, wrap: bool) {
+        if self.world.set_wrap(wrap) {
+            Life::changed(event, members::Property::wrap);
+        }
+    }
+
+    fn cells(&self) -> usize
+        ensures { result ≡ length self.now.world.alive }
+    {
+        self.world.len()
+    }
+
+    fn alive(&self, row: usize) -> bool
+        requires { row < length self.now.world.alive }
+    {
+        self.world.alive(row)
+    }
+
+    fn age(&self, row: usize) -> i32
+        requires { row < length self.now.world.alive }
+    {
+        self.world.age(row) as i32
+    }
+
+    fn trail(&self, row: usize) -> i32
+        requires { row < length self.now.world.alive }
+    {
+        self.world.trail(row) as i32
+    }
+
+    /// Tells QML that the numbers and the cells changed.
+    fn redraw(&self, event: &Event) {
+        Life::changed_all(event);
+        let len = self.world.len();
+        if len > 0 {
+            Life::rows_changed(event, members::Model::cells, 0, len as u64 - 1);
+        }
+    }
+
+    fn step(&mut self, event: &Event) {
+        let course = self.world.step();
+        self.redraw(event);
+        match course {
+            Course::Extinct(generation) => Life::extinct(event, int(generation)),
+            Course::Settled(generation, period) => Life::settled(event, int(generation), int(period)),
+            Course::Nothing => {}
+        }
+    }
+
+    fn clear(&mut self, event: &Event) {
+        self.world.clear();
+        self.redraw(event);
+    }
+
+    fn randomize(&mut self, event: &Event, density: f64) {
+        self.world.randomize(density);
+        self.redraw(event);
+    }
+
+    fn toggle(&mut self, event: &Event, index: i32) {
+        if self.world.paint(index, None) {
+            self.redraw(event);
+        }
+    }
+
+    fn paint(&mut self, event: &Event, index: i32, alive: bool) {
+        if self.world.paint(index, Some(alive)) {
+            self.redraw(event);
+        }
+    }
+
+    fn place(&mut self, event: &Event, pattern: String) {
+        if self.world.place(pattern.as_str()) {
+            self.redraw(event);
+        }
+    }
+
+    fn resize(&mut self, event: &Event, columns: i32, rows: i32) {
+        if self.world.resize(columns, rows) {
+            // The rows changed in number, so the model starts over.
+            Life::reset(event, members::Model::cells);
+            self.redraw(event);
+        }
     }
 }
 
-/// Tells QML that the numbers and the cells changed.
-#[total]
-fn redraw(world: &World, event: &Event) {
-    for property in [COLUMNS, ROWS, GENERATION, POPULATION, BIRTHS, DEATHS] {
-        event.notify(property);
-    }
-    let len = world.len();
-    if len > 0 {
-        event.rows_changed(CELLS, 0, len as u64 - 1);
-    }
-}
-
-/// Runs a method of `Life`.
-#[total]
-fn call(world: &mut World, event: &Event, method: u32) {
-    match method {
-        STEP => {
-            let course = world.step();
-            redraw(world, event);
-            match course {
-                Course::Extinct(generation) => {
-                    event.emit(EXTINCT, &[Arg::Int(int(generation))]);
-                }
-                Course::Settled(generation, period) => {
-                    event.emit(SETTLED, &[Arg::Int(int(generation)), Arg::Int(int(period))]);
-                }
-                Course::Nothing => {}
-            }
-        }
-        CLEAR => {
-            world.clear();
-            redraw(world, event);
-        }
-        RANDOMIZE => {
-            if let Some(density) = event.double(0) {
-                world.randomize(density);
-                redraw(world, event);
-            }
-        }
-        TOGGLE => {
-            if let Some(index) = event.int(0) {
-                if world.paint(index, None) {
-                    redraw(world, event);
-                }
-            }
-        }
-        PAINT => {
-            if let (Some(index), Some(alive)) = (event.int(0), event.bool(1)) {
-                if world.paint(index, Some(alive)) {
-                    redraw(world, event);
-                }
-            }
-        }
-        PLACE => {
-            if let Some(pattern) = event.string(0) {
-                if world.place(pattern.as_str()) {
-                    redraw(world, event);
-                }
-            }
-        }
-        RESIZE => {
-            if let (Some(columns), Some(rows)) = (event.int(0), event.int(1)) {
-                if world.resize(columns, rows) {
-                    // The rows changed in number, so the model starts over.
-                    event.reset(CELLS);
-                    redraw(world, event);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Answers one event. What no case here answers, `finish` does with a warning.
-#[total]
-fn answer(world: &mut World, event: &mut Event)
-    ensures { event.new.wants ≡ 0 }
-{
-    match event.ask() {
-        Ask::Read(WRAP) if event.wants_bool() => event.reply_bool(world.wrap()),
-        Ask::Read(property) if event.wants_int() => {
-            if let Some(value) = number(world, property) {
-                event.reply_int(value);
-            }
-        }
-        Ask::Write(WRAP) => {
-            if let Some(wrap) = event.bool(0) {
-                if world.set_wrap(wrap) {
-                    event.notify(WRAP);
-                }
-            }
-        }
-        Ask::Call(method) => call(world, event, method),
-        Ask::Rows(CELLS) if event.wants_int() => event.reply_int(size(world.len())),
-        Ask::Data { model: CELLS, row, role } if row < world.len() as u64 => {
-            let row = row as usize;
-            if role == ALIVE && event.wants_bool() {
-                event.reply_bool(world.alive(row));
-            } else if role == AGE && event.wants_int() {
-                event.reply_int(world.age(row) as i32);
-            } else if role == TRAIL && event.wants_int() {
-                event.reply_int(world.trail(row) as i32);
-            }
-        }
-        _ => {}
-    }
-    event.finish();
-}
-
-/// Answers events until the application ends.
-#[never_panics]
-fn serve(world: &mut World, event: &mut Event)
-    requires { event.old.wants ≡ 0 }
-{
-    while served::next(event) {
-        answer(world, event);
-    }
-}
-
+#[partial]
 fn main() -> u8 {
-    served::init();
-    served::object(b"Life", MEMBERS);
-    let mut event = served::start(b"qrc:/qt/qml/life/Main.qml");
     let mut world = World::new(64, 40);
     world.place("gun");
-    serve(&mut world, &mut event);
-    served::status()
+    served::run(Life { world }, b"qrc:/qt/qml/life/Main.qml")
 }

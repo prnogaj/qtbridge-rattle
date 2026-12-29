@@ -1,15 +1,11 @@
 //! The smallest Qt Quick program with a verdict. QML may pass any int, at any time, and the
 //! count stays within its limit, every read gets an answer, and nothing after the setup panics.
 
-use served::{Ask, Event};
+#![total]
+
+use served::Event;
 
 const LIMIT: u32 = 100;
-
-// The numbers of the members that `main` declares.
-const COUNT: u32 = 0;
-const FULL: u32 = 1;
-const ADD: u32 = 0;
-const CLEAR: u32 = 1;
 
 #[derive(Drop)]
 struct Tally {
@@ -17,10 +13,25 @@ struct Tally {
     ghost within: { count ≤ 100 },
 }
 
+served::object! {
+    mod members;
+    Tally {
+        properties { count: i32, full: bool }
+        methods { add(by: i32), clear() }
+    }
+}
+
 impl Tally {
+    fn count(&self) -> i32 {
+        self.count as i32
+    }
+
+    fn full(&self) -> bool {
+        self.count == LIMIT
+    }
+
     /// Adds up to the limit. A negative number adds nothing.
-    #[total]
-    fn add(&mut self, by: i32)
+    fn add(&mut self, event: &Event, by: i32)
         ensures { self.old.count ≤ self.new.count }
     {
         if by > 0 {
@@ -28,56 +39,18 @@ impl Tally {
             let by = by as u32;
             self.count += if by < room { by } else { room };
         }
+        Tally::changed_all(event);
     }
 
-    #[total]
-    fn clear(&mut self)
+    fn clear(&mut self, event: &Event)
         ensures { self.new.count ≡ 0 }
     {
         self.count = 0;
-    }
-
-    /// Answers one event.
-    #[total]
-    fn answer(&mut self, event: &mut Event)
-        ensures { event.new.wants ≡ 0 }
-    {
-        match event.ask() {
-            Ask::Read(COUNT) if event.wants_int() => event.reply_int(self.count as i32),
-            Ask::Read(FULL) if event.wants_bool() => event.reply_bool(self.count == LIMIT),
-            Ask::Call(ADD) => {
-                if let Some(by) = event.int(0) {
-                    self.add(by);
-                }
-                event.notify(COUNT);
-                event.notify(FULL);
-            }
-            Ask::Call(CLEAR) => {
-                self.clear();
-                event.notify(COUNT);
-                event.notify(FULL);
-            }
-            _ => {}
-        }
-        event.finish();
+        Tally::changed_all(event);
     }
 }
 
-/// Answers events until the application ends.
-#[never_panics]
-fn serve(tally: &mut Tally, event: &mut Event)
-    requires { event.old.wants ≡ 0 }
-{
-    while served::next(event) {
-        tally.answer(event);
-    }
-}
-
+#[partial]
 fn main() -> u8 {
-    served::init();
-    served::object(b"Tally", b"int count; bool full; void add(int by); void clear()");
-    let mut event = served::start(b"qrc:/qt/qml/tally/Main.qml");
-    let mut tally = Tally { count: 0 };
-    serve(&mut tally, &mut event);
-    served::status()
+    served::run(Tally { count: 0 }, b"qrc:/qt/qml/tally/Main.qml")
 }

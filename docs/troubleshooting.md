@@ -39,6 +39,8 @@ The bridge aborts with `rattlebridge: <what>: '<detail>'` when a program breaks 
 | `event was not answered`, `event wants no such reply`, `event has no such argument`, `event was changed`, `event's object has no such property`, `event's object has no such model`, `no event has come yet` | A reply or a read that the event has no place for. | Follow its `wants` and `takes`. In a program with a verdict this can't happen. |
 | `no reply for property 0 of served object 0, so QML gets a default` (a warning) | `finish` found a reply still due. | Answer that property or method. |
 | `served object 0 has no signal 0 that takes what was pushed, so none is emitted` (a warning) | `emit` with a wrong number, or arguments that don't fit the signal. | Match its declaration. An int may stand for a double. |
+| `can't run ...` (a warning) | The program that `served::program_output` names isn't there, or can't be executed. | Give its path from this program's folder, and list it in the rule's `programs`. |
+| `there is no served object 3 to wake`, `rb_served_wake before rb_served_init wakes nothing` (warnings) | `rb_served_wake` with a wrong id, or too early. | Use the `Waker` that `event.waker()` gives. |
 | `model 0 of served object 0 has -1 rows, so QML gets none` (a warning) | A negative reply to `Ask::Rows`. | Reply with the number of rows. |
 
 A program's own panics end with SIGILL, as every Rattle panic does. `Counter::changed(this, "cuont")`, a misspelt property, panics with `Counter has no property cuont`.
@@ -67,11 +69,18 @@ A program's own panics end with SIGILL, as every Rattle panic does. `Counter::ch
 
 ## Slower than Rattle's own programs
 
-A program on the bridge is an unproved build. C calls back into it, and Rattle's verdict, which compiles a proved program whole, refuses a program with `extern "C" fn`s. Code built unproved runs slower, even code from proved crates.
+A program made with `rattle_qt_app` is an unproved build, since C calls into it. An unproved build runs the reference code of an `asm fn`, written in Rattle, and not its machine code. So a crate with a kernel in assembly, as the ray tracer's fast renderer has, is much slower there.
 
-On a 22-thread laptop, the ray tracer's fast renderer drew the room at 960 × 540 in 16–20 s in Rattle's proved demo, and in 33–47 s in the same demo built unproved, with no Qt. The viewer's last pass at that size took 42–57 s, in the same range, so the cost is the unproved build and not the bridge. `whole_program = True` made no consistent difference.
+A [program with a verdict](proved-programs.md) can't have an `asm fn` beside Qt either. Put the work in a program of its own with no Qt, and run it with `served::program_output`, as the tracer does. On a 22-thread laptop, for the room at 960 × 540:
 
-Work that needs a verdict's speed has to run in a separate, proved program.
+| | `fast::render` | the whole run |
+|---|---|---|
+| The renderer, built unproved | 42 s | |
+| The renderer with its verdict | 21 s | 29 s |
+| Rattle's own demo | | 28 s |
+| The viewer's last pass | 19 s | 27 s |
+
+The rest of a run, about 8 s for the room, builds the scene and checks it. The viewer runs the renderer once for each of its four passes, so it takes about 60 s in all for this picture.
 
 ## Building
 

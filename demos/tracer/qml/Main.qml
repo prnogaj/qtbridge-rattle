@@ -100,14 +100,8 @@ Window {
             root.showPending();
         }
 
-        function onFinished(render) {
-            renders.insert(0, {
-                scene: render.scene,
-                renderer: render.renderer,
-                wide: render.width,
-                high: render.height,
-                seconds: render.seconds
-            });
+        function onFinished(scene, renderer, width, height, seconds) {
+            renders.insert(0, { scene, renderer, wide: width, high: height, seconds });
         }
     }
 

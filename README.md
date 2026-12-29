@@ -60,9 +60,9 @@ rattle_qt_app(name = "hello")   # src/main.rt, with qml/ built into the program
 | [bridge/](bridge) | The C ABI ([rattlebridge.h](bridge/include/rattlebridge.h)) and its Qt runtime, which builds each class's and each gadget's `QMetaObject` at run time. No moc and no code generation. |
 | [bazel/](bazel) | `rattle_qt_app`, `qml_module` and `qml_test`, and the repository rule that finds Qt. |
 | [apps/hello](apps/hello) | The smallest program. |
-| [apps/tally](apps/tally) | The smallest program with a verdict: C never calls it, and all of its Rattle code is proved. Life has one too. |
+| [apps/tally](apps/tally) | The smallest program with a verdict: C never calls it, and all of its Rattle code is proved. Life and the tracer have one too. |
 | [demos/life](demos/life) | Conway's Game of Life: properties, a writable property, signals, methods with arguments, and a list model with a row per cell. It is proved never to panic, and to follow Conway's rule: [demos/life/rules](demos/life/rules). |
-| [demos/tracer](demos/tracer) | A viewer for the verified ray tracer in Rattle's examples: rendering on a thread of its own, notifications from that thread, pictures served to QML, and a gadget for each finished render. |
+| [demos/tracer](demos/tracer) | A viewer for the verified ray tracer in Rattle's examples: rendering on a thread of its own, which wakes the program for each pass, and pictures served to QML. The viewer and the renderer are two programs, each with a verdict. |
 | [qt/tests/counter](qt/tests/counter) | Every section of `qobject!`, gadgets in each, and a worker thread that notifies, emits and publishes a picture, checked through QML. |
 | [verify](verify) | Verify, a qmllint plugin that finds binding loops in QML before it runs, including those through implicit sizes, text, anchors, positioners, layouts, `childrenRect`, JS functions and other files' components. It also finds input that Tab can't reach or leave. |
 
@@ -87,7 +87,7 @@ scripts/lint_qml.sh                    # qmllint over the QML, with Verify: no b
 
 - [Getting started](docs/getting-started.md): setup, a first program, running and testing it.
 - [The qt crate](docs/qt-crate.md): `qobject!`, `list_model!`, `gadget!`, threads, pictures, and the classes under the macros.
-- [Programs with a verdict](docs/proved-programs.md): `apps/tally` and Life, whose Rattle code is all proved, and what that covers.
+- [Programs with a verdict](docs/proved-programs.md): `apps/tally`, Life and the tracer, whose Rattle code is all proved, and what that covers.
 - [Bazel rules](docs/bazel.md): `rattle_qt_app`, `qml_module`, `qml_test`, and how Qt is found.
 - [How it works](docs/architecture.md): the C ABI, the runtime, and why it is built this way.
 - [Verifying QML](docs/verification.md): what qmllint and the Verify plugin check, and how to add a check.
@@ -106,7 +106,7 @@ The bridge keeps a few rules, and aborts with a message when a program breaks on
 
 ## Limits
 
-- Code that C calls must be built unproved in Rattle, so the bridge and the programs on it are unproved. The crates they use, such as the ray tracer, keep their proofs, but their code is compiled as an unproved program's, not by a verdict as a proved program's is, and runs at about half the speed ([troubleshooting](docs/troubleshooting.md#slower-than-rattles-own-programs)).
+- Code that C calls must be built unproved in Rattle, so a program with callbacks is unproved. The crates it uses keep their proofs, but an unproved build runs an `asm fn`'s reference code in place of its machine code, so the ray tracer took twice as long in one ([troubleshooting](docs/troubleshooting.md#slower-than-rattles-own-programs)). [Programs with a verdict](docs/proved-programs.md) have no callbacks.
 - Types are `bool`, `int` (32 bits in QML), `double`, `string`, objects, and gadgets: structs that QML holds by value and changes field by field. QML can't make a gadget's value from a JS object yet, only change one it was given. Lists go through list models; there are no maps or arrays as values yet.
 - A list model tells QML that rows changed or that everything did (`changed`, `reset`), not that rows were inserted, removed or moved, so a `ListView` can't animate those.
 - QML can't pass objects to Rattle methods yet, only get them from properties and results.

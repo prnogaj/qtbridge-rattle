@@ -72,7 +72,7 @@ def rattle_qt_app(name, uri = None, qml = None, deps = [], cc_deps = [], foreign
         **kwargs
     )
 
-def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], axioms = [], foreign_stack = QT_FOREIGN_STACK, **kwargs):
+def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], axioms = [], programs = [], foreign_stack = QT_FOREIGN_STACK, **kwargs):
     """A Qt Quick program with a verdict: src/main.rt, with its proofs in proofs/ and QML in qml/.
 
     C never calls it. Its `main` asks for events with the `served` crate (//qt/served), as
@@ -86,6 +86,9 @@ def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], 
       deps: the Rattle crates it uses, besides std and served.
       cc_deps: the C and C++ libraries it calls, besides the bridge.
       axioms: paths of other foreign functions whose contracts the verdict may assume.
+      programs: programs that it runs with `served::program_output`, which are built with it. The path
+        of one from this package, such as "render/render", is the path to run it by. With these, NAME
+        is a link to NAME_app, and so the verdict is NAME_app.verdict.
       foreign_stack: bytes of stack for what Qt does on the program's own stack, as it is set up.
       **kwargs: for rattle_binary.
     """
@@ -97,6 +100,14 @@ def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], 
         uri = uri or native.package_name().split("/")[-1],
         visibility = kwargs.get("visibility"),
     )
+    if programs:
+        _with_programs(
+            name = name,
+            app = name + "_app",
+            programs = programs,
+            visibility = kwargs.get("visibility"),
+        )
+        name += "_app"
     rattle_binary(
         name = name,
         axioms = ["served"] + axioms,
@@ -105,6 +116,21 @@ def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], 
         foreign_stack = foreign_stack,
         **kwargs
     )
+
+def _with_programs_impl(ctx):
+    link = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = link, target_file = ctx.executable.app, is_executable = True)
+    return [DefaultInfo(executable = link, runfiles = ctx.runfiles([ctx.executable.app] + ctx.files.programs))]
+
+_with_programs = rule(
+    implementation = _with_programs_impl,
+    doc = "A program under another name, with the programs that it runs. It finds them beside itself.",
+    attrs = {
+        "app": attr.label(executable = True, cfg = "target", mandatory = True),
+        "programs": attr.label_list(allow_files = True, cfg = "target"),
+    },
+    executable = True,
+)
 
 def _alias(src, strip_prefix):
     if strip_prefix and src.startswith(strip_prefix + "/"):

@@ -97,6 +97,8 @@ Under Rattle, C code runs on the stack of the Rattle function that calls it, wit
 
 A [program with a verdict](proved-programs.md) can't have an `extern "C" fn`, so the runtime turns the calls around. `rb_served_next` switches to a second stack, on the same thread, where Qt runs. The switch is a few lines of assembly, since `swapcontext` makes a system call each time, which made a step of Life half as slow again. When QML reads, writes or calls, the runtime fills in the `rb_event` and switches back, so `rb_served_next` returns in the middle of QML's call. The next `rb_served_next` ends that call. The rest of the runtime doesn't differ: the switch sits behind the same callbacks that other classes and models have, and notifications wait for the end of the call as usual.
 
+A worker thread has no event to answer, so `rb_served_wake` posts one to Qt's event loop. It isn't queued with the notifications, which are delivered as a call ends: an object that wakes itself for each step of some work would then keep Qt from anything else.
+
 Qt's JavaScript engine takes any stack but the thread's own for an overflow, so `rb_served_init` has it count calls instead, with `QV4_MAX_CALL_DEPTH`, before it makes the engine.
 
 ## Lifetime
@@ -113,7 +115,7 @@ Only `bazel test //...`, with Rattle's compiler, shows that Rattle accepts the c
 
 ## Why not...
 
-- **...events for every program?** `qobject!` routes callbacks to a type's own methods, gadgets and worker threads work with them, and they are faster. A served program gives those up for a verdict.
+- **...events for every program?** Callbacks are faster, take gadgets, and let a worker thread notify QML itself. A served program gives those up for a verdict.
 - **...a C++ host that calls into Rattle?** The first version had one. With Rattle owning `main`, a program is one Rattle binary, and is built and run like any other.
 - **...generating C++ with moc?** Rattle has no build scripts or procedural macros to drive it. Signature strings need nothing but `macro_rules!`.
 - **...singletons, and not context properties or required properties?** `rb_expose` records each object, and the first `rb_app_load` registers it with `qmlRegisterSingletonInstance` in the module whose URL it loads. Unlike a context property, a singleton has a type that qmllint can know: [scripts/qmltypes.py](../scripts/qmltypes.py) writes it from the `qobject!` declarations, as Qt's `qmltyperegistrar` does from moc's output. Unlike required properties, a singleton needs nothing in the QML's root item, so a check can replace a program's QML and use the same objects, and every file of the module reaches it without passing it down.

@@ -1,5 +1,27 @@
-//! A Qt Quick program that C never calls, so that it can have a verdict. The program asks for each
-//! event, which is a read, a write or a call that QML is waiting on, and answers it:
+//! A Qt Quick program that C never calls, so that it can have a verdict. `object!` declares what
+//! QML sees of a type, and `run` serves it until the application ends:
+//!
+//!     struct Tally { count: i32 }
+//!
+//!     impl Tally {
+//!         fn count(&self) -> i32 { self.count }
+//!         fn clear(&mut self, event: &Event) { self.count = 0; Tally::changed_all(event); }
+//!     }
+//!
+//!     served::object! {
+//!         mod members;
+//!         Tally {
+//!             properties { count: i32 }
+//!             methods { clear() }
+//!         }
+//!     }
+//!
+//!     fn main() -> u8 {
+//!         served::run(Tally { count: 0 }, b"qrc:/qt/qml/tally/Main.qml")
+//!     }
+//!
+//! Under them, the program asks for each event, which is a read, a write or a call that QML is
+//! waiting on, and answers it. A program with several objects does so itself:
 //!
 //!     served::init();
 //!     served::object(b"Tally", b"int count; void add(int by)");
@@ -19,6 +41,7 @@ const READ: u32 = 0;
 const WRITE: u32 = 1;
 const ROWS: u32 = 3;
 const DATA: u32 = 4;
+const WAKE: u32 = 5;
 
 const BOOL: u32 = 1;
 const INT: u32 = 2;
@@ -61,6 +84,17 @@ mod ffi {
         pub safe fn rb_served_next(event: &mut Event) -> bool
             requires { event.old.wants ≡ 0 }
             ensures { result ≡ false → event.new.wants ≡ 0 };
+
+        #[total]
+        pub safe fn rb_served_wake(object: u32);
+
+        #[total]
+        pub safe fn rb_image_publish(name: &[u8], width: u32, height: u32, rgb: &[u8])
+            requires { (width ≤ 32768) × (height ≤ 32768) × (width * height * 3 ≤ length rgb.now) };
+
+        #[unconfined]
+        pub safe fn rb_program_output(command: &[u8], output: &mut [u8]) -> usize
+            ensures { result ≤ length output.old };
 
         #[total]
         pub safe fn rb_event_bool(event: &Event, index: u32) -> bool
@@ -178,6 +212,58 @@ pub fn status() -> u8 {
     ffi::rb_served_status()
 }
 
+/// Publishes a picture of 3 bytes a pixel, by rows, which QML shows from `image://rattle/<name>`.
+/// Returns false, and publishes nothing, if a side is over 32768 or `rgb` is too short.
+#[total]
+pub fn publish(name: &[u8], width: u32, height: u32, rgb: &[u8]) -> bool {
+    if width > 32768 || height > 32768 {
+        return false;
+    }
+    if width as usize * height as usize * 3 > rgb.len() {
+        return false;
+    }
+    ffi::rb_image_publish(name, width, height, rgb);
+    true
+}
+
+/// Runs another program, waits for it to end, and fills `output` with what it wrote to its standard
+/// output. Returns how many bytes it wrote there, which is 0 if it couldn't be run. `command` is its
+/// path, from this program's folder unless it starts with `/`, and its arguments. None may have a
+/// zero byte. Call it on a thread of its own: QML waits while the program does.
+///
+/// It is for work whose verdict can't be this program's. A verdict refuses an `asm fn` beside foreign
+/// code, so a crate with a kernel in assembly needs a program with no Qt in it.
+#[unconfined]
+pub fn program_output(command: &[&str], output: &mut [u8]) -> usize {
+    let mut words: Vec<u8> = Vec::new();
+    for word in command {
+        for byte in word.as_bytes() {
+            if *byte == 0 {
+                return 0;
+            }
+        }
+        if !words.is_empty() {
+            words.push(0);
+        }
+        words.extend_from_slice(word.as_bytes());
+    }
+    ffi::rb_program_output(&words, output)
+}
+
+/// Lets any thread have the program get an `Ask::Wake` about an object. `Event::waker` makes one.
+#[derive(Clone, Copy)]
+pub struct Waker {
+    object: u32,
+}
+
+impl Waker {
+    /// Asks for one event, which comes once Qt is idle.
+    #[total]
+    pub fn wake(&self) {
+        ffi::rb_served_wake(self.object)
+    }
+}
+
 /// A signal's argument.
 #[derive(Drop)]
 pub enum Arg<'a> {
@@ -200,6 +286,8 @@ pub enum Ask {
     Rows(u32),
     /// It reads a role of a row of this model. The row may be past the end.
     Data { model: u32, row: u64, role: u32 },
+    /// A `Waker` of this object was used.
+    Wake,
 }
 
 impl Event {
@@ -207,6 +295,12 @@ impl Event {
     #[total]
     pub fn object(&self) -> u32 {
         self.object
+    }
+
+    /// Wakes the program about this event's object, from any thread.
+    #[total]
+    pub fn waker(&self) -> Waker {
+        Waker { object: self.object }
     }
 
     #[total]
@@ -219,6 +313,8 @@ impl Event {
             Ask::Rows(self.member)
         } else if self.kind == DATA {
             Ask::Data { model: self.member, row: self.row, role: self.role }
+        } else if self.kind == WAKE {
+            Ask::Wake
         } else {
             Ask::Call(self.member)
         }
@@ -373,4 +469,452 @@ impl Event {
         }
         ffi::rb_event_emit(self, signal)
     }
+}
+
+/// What `object!` makes of a type: its members, and an answer to each event about it.
+pub trait Object {
+    /// The singleton's name in QML.
+    fn name() -> &'static str;
+
+    /// The members, as the function `object` takes them.
+    fn members() -> String;
+
+    /// Answers one event.
+    fn answer(&mut self, event: &mut Event)
+        ensures { event.new.wants ≡ 0 };
+}
+
+/// Answers events with `object` until the application ends. It panics only if an answer does.
+#[never_panics]
+pub fn serve<T: Object>(object: &mut T, event: &mut Event)
+    requires { event.old.wants ≡ 0 }
+{
+    while next(event) {
+        object.answer(event);
+    }
+}
+
+/// Runs a program with one object: `main` returns what this does.
+pub fn run<T: Object + Drop>(served: T, url: &[u8]) -> u8 {
+    init();
+    object(T::name().as_bytes(), T::members().as_bytes());
+    let mut event = start(url);
+    let mut served = served;
+    serve(&mut served, &mut event);
+    status()
+}
+
+/// What a property or a method may give QML: `bool`, `i32`, `f64`, `String`, or nothing.
+pub trait Reply {
+    /// The type's name in QML.
+    fn qml() -> &'static str;
+
+    /// Replies, if this is the type that the event wants.
+    fn reply(self, event: &mut Event);
+}
+
+/// What a method, a signal or a written property takes: `bool`, `i32`, `f64` or `String`.
+pub trait Value: Reply {
+    /// The argument at `index`, if it has this type.
+    fn take(event: &Event, index: u32) -> Option<Self>;
+
+    fn arg(&self) -> Arg<'_>;
+}
+
+impl Reply for () {
+    #[total]
+    fn qml() -> &'static str {
+        "void"
+    }
+
+    #[total]
+    fn reply(self, _event: &mut Event) {}
+}
+
+impl Reply for bool {
+    #[total]
+    fn qml() -> &'static str {
+        "bool"
+    }
+
+    #[total]
+    fn reply(self, event: &mut Event) {
+        if event.wants_bool() {
+            event.reply_bool(self);
+        }
+    }
+}
+
+impl Value for bool {
+    #[total]
+    fn take(event: &Event, index: u32) -> Option<bool> {
+        event.bool(index)
+    }
+
+    #[total]
+    fn arg(&self) -> Arg<'_> {
+        Arg::Bool(*self)
+    }
+}
+
+impl Reply for i32 {
+    #[total]
+    fn qml() -> &'static str {
+        "int"
+    }
+
+    #[total]
+    fn reply(self, event: &mut Event) {
+        if event.wants_int() {
+            event.reply_int(self);
+        }
+    }
+}
+
+impl Value for i32 {
+    #[total]
+    fn take(event: &Event, index: u32) -> Option<i32> {
+        event.int(index)
+    }
+
+    #[total]
+    fn arg(&self) -> Arg<'_> {
+        Arg::Int(*self)
+    }
+}
+
+impl Reply for f64 {
+    #[total]
+    fn qml() -> &'static str {
+        "double"
+    }
+
+    #[total]
+    fn reply(self, event: &mut Event) {
+        if event.wants_double() {
+            event.reply_double(self);
+        }
+    }
+}
+
+impl Value for f64 {
+    #[total]
+    fn take(event: &Event, index: u32) -> Option<f64> {
+        event.double(index)
+    }
+
+    #[total]
+    fn arg(&self) -> Arg<'_> {
+        Arg::Double(*self)
+    }
+}
+
+impl Reply for String {
+    #[total]
+    fn qml() -> &'static str {
+        "string"
+    }
+
+    #[total]
+    fn reply(self, event: &mut Event) {
+        if event.wants_string() {
+            event.reply_string(self.as_bytes());
+        }
+    }
+}
+
+impl Value for String {
+    #[total]
+    fn take(event: &Event, index: u32) -> Option<String> {
+        event.string(index)
+    }
+
+    #[total]
+    fn arg(&self) -> Arg<'_> {
+        Arg::Text(self.as_bytes())
+    }
+}
+
+/// An event's arguments, one after the other. For `object!`.
+#[doc(hidden)]
+#[derive(Drop)]
+pub struct Takes<'a> {
+    event: &'a Event,
+    index: u32,
+}
+
+impl<'a> Takes<'a> {
+    #[total]
+    pub fn new(event: &'a Event) -> Takes<'a> {
+        Takes { event, index: 0 }
+    }
+
+    #[total]
+    pub fn next<T: Value>(&mut self) -> Option<T> {
+        let value = T::take(self.event, self.index);
+        self.index = self.index.wrapping_add(1);
+        value
+    }
+}
+
+/// Writes the members as `object` reads them. For `object!`.
+#[doc(hidden)]
+#[derive(Drop)]
+pub struct Members {
+    text: String,
+    args: bool,
+}
+
+impl Members {
+    #[total]
+    pub fn new() -> Members {
+        Members { text: String::new(), args: false }
+    }
+
+    /// Starts a member, such as "writable ", "bool", "wrap".
+    #[total]
+    pub fn member(&mut self, kind: &str, qml: &str, name: &str) {
+        if !self.text.is_empty() {
+            self.text.push_str("; ");
+        }
+        self.text.push_str(kind);
+        self.text.push_str(qml);
+        self.text.push_str(" ");
+        self.text.push_str(name);
+    }
+
+    #[total]
+    pub fn open(&mut self) {
+        self.text.push_str("(");
+        self.args = false;
+    }
+
+    #[total]
+    pub fn arg(&mut self, qml: &str, name: &str) {
+        if self.args {
+            self.text.push_str(", ");
+        }
+        self.args = true;
+        self.text.push_str(qml);
+        self.text.push_str(" ");
+        self.text.push_str(name);
+    }
+
+    #[total]
+    pub fn close(&mut self) {
+        self.text.push_str(")");
+    }
+
+    #[total]
+    pub fn text(self) -> String {
+        self.text
+    }
+}
+
+/// A number of rows as QML's int, whose largest stands for any larger number. For `object!`.
+#[doc(hidden)]
+#[total]
+pub fn rows(count: usize) -> i32 {
+    if count > i32::MAX as usize { i32::MAX } else { count as i32 }
+}
+
+/// Declares what QML sees of a type, and answers events with the type's own methods:
+///
+///     served::object! {
+///         mod members;
+///         Life {
+///             properties { generation: i32, board_name as boardName: String }
+///             writable { wrap: bool => set_wrap }
+///             signals { settled(generation: i32, period: i32) }
+///             methods { step(), paint(index: i32, alive: bool), count(of: String) -> i32 }
+///             models { cells { alive: bool, age: i32 } }
+///             wake { woken }
+///         }
+///     }
+///
+/// Each section may be left out, and the order is fixed. Types are bool, i32, f64 and String, and
+/// a method takes up to four. `name as qmlName` gives a member or a role another name in QML.
+/// It calls these, which the program writes:
+///
+/// - `fn generation(&self) -> i32` for each property, writable ones too.
+/// - `fn set_wrap(&mut self, event: &Event, value: bool)`, which says that it changed if it did.
+/// - `fn paint(&mut self, event: &Event, index: i32, alive: bool)` for each method.
+/// - `fn cells(&self) -> usize`, a model's number of rows, and `fn alive(&self, row: usize) -> bool`
+///   for each role, with a row below it. Roles of two models need two names, which `as` allows.
+/// - `fn woken(&mut self, event: &Event)`, for `Waker::wake`.
+///
+/// It writes `impl Object for Life`. Rattle lets no macro of another crate write a mark, so to have
+/// each answer proved to end without a panic, start the crate with `#![total]`, and put `#[partial]`
+/// on `main`. It also writes these, which tell QML of a change once the event is answered:
+///
+/// - `Life::settled(event, generation, period)` for each signal.
+/// - `Life::changed(event, members::Property::wrap)` and `Life::changed_all(event)`.
+/// - `Life::rows_changed(event, members::Model::cells, first, last)`, and `Life::reset` with a
+///   model, for when its rows change in number.
+///
+/// `mod members;` names the module for those two enums.
+#[macro_export]
+macro_rules! object {
+    (@name $name:ident) => { stringify!($name) };
+    (@name $name:ident $qml:ident) => { stringify!($qml) };
+    (@returns) => { "void" };
+    (@returns $ret:ty) => { <$ret as $crate::Reply>::qml() };
+
+    (
+        mod $numbers:ident;
+        $ty:ident {
+            $( properties { $( $prop:ident $( as $prop_qml:ident )? : $prop_ty:ty ),* $(,)? } )?
+            $( writable { $( $wprop:ident $( as $wprop_qml:ident )? : $wprop_ty:ty => $setter:ident ),* $(,)? } )?
+            $( signals { $( $signal:ident $( as $signal_qml:ident )? ( $( $sarg:ident : $sarg_ty:ty ),* $(,)? ) ),* $(,)? } )?
+            $( methods { $( $method:ident $( as $method_qml:ident )? ( $( $marg:ident : $marg_ty:ty ),* $(,)? ) $( -> $ret:ty )? ),* $(,)? } )?
+            $( models { $( $model:ident $( as $model_qml:ident )? { $( $role:ident $( as $role_qml:ident )? : $role_ty:ty ),* $(,)? } ),* $(,)? } )?
+            $( wake { $wake:ident } )?
+        }
+    ) => {
+        /// The members' numbers. The runtime counts each kind from 0, in the order that
+        /// `members` declares them. `__none` keeps the enums from being empty, and has no effect.
+        #[allow(non_camel_case_types, dead_code)]
+        mod $numbers {
+            #[derive(Clone, Copy)]
+            pub enum Property { $( $( $prop, )* )? $( $( $wprop, )* )? __none }
+            #[derive(Clone, Copy)]
+            pub enum Signal { $( $( $signal, )* )? }
+            #[derive(Clone, Copy)]
+            pub enum Method { $( $( $method, )* )? }
+            #[derive(Clone, Copy)]
+            pub enum Model { $( $( $model, )* )? __none }
+        }
+
+        #[allow(dead_code)]
+        impl $ty {
+            /// Tells QML that every property changed.
+            pub fn changed_all(event: &$crate::Event) {
+                let _ = event;
+                $( $( event.notify($numbers::Property::$prop as u32); )* )?
+                $( $( event.notify($numbers::Property::$wprop as u32); )* )?
+            }
+
+            $( $(
+                /// Emits this signal.
+                pub fn $signal(event: &$crate::Event $( , $sarg: $sarg_ty )*) {
+                    event.emit($numbers::Signal::$signal as u32, &[$( $crate::Value::arg(&$sarg) ),*]);
+                }
+            )* )?
+
+            fn __read(&self, event: &mut $crate::Event, property: u32) {
+                let _ = (&event, property);
+                $( $( if property == $numbers::Property::$prop as u32 { $crate::Reply::reply(self.$prop(), event); return; } )* )?
+                $( $( if property == $numbers::Property::$wprop as u32 { $crate::Reply::reply(self.$wprop(), event); return; } )* )?
+            }
+
+            fn __write(&mut self, event: &$crate::Event, property: u32) {
+                let _ = (event, property);
+                $( $(
+                    if property == $numbers::Property::$wprop as u32 {
+                        if let Some(value) = <$wprop_ty as $crate::Value>::take(event, 0) {
+                            self.$setter(event, value);
+                        }
+                        return;
+                    }
+                )* )?
+            }
+
+            fn __call(&mut self, event: &mut $crate::Event, method: u32) {
+                let _ = (&event, method);
+                $( $(
+                    if method == $numbers::Method::$method as u32 {
+                        let mut takes = $crate::Takes::new(event);
+                        let _ = &mut takes;
+                        $( let Some($marg) = takes.next::<$marg_ty>() else { return; }; )*
+                        let result = self.$method(event $( , $marg )*);
+                        $crate::Reply::reply(result, event);
+                        return;
+                    }
+                )* )?
+            }
+
+            fn __rows(&self, event: &mut $crate::Event, model: u32) {
+                let _ = (&event, model);
+                $( $( if model == $numbers::Model::$model as u32 { $crate::Reply::reply($crate::rows(self.$model()), event); return; } )* )?
+            }
+
+            fn __data(&self, event: &mut $crate::Event, model: u32, row: u64, role: u32) {
+                let _ = (&event, model, row, role);
+                $( $(
+                    if model == $numbers::Model::$model as u32 {
+                        #[allow(non_camel_case_types)]
+                        enum Role { $( $role, )* }
+                        // A delegate may ask for a row that a change has just taken away.
+                        if row < self.$model() as u64 {
+                            let row = row as usize;
+                            $( if role == Role::$role as u32 { $crate::Reply::reply(self.$role(row), event); return; } )*
+                        }
+                        return;
+                    }
+                )* )?
+            }
+        }
+
+        #[allow(dead_code)]
+        impl $ty {
+            /// Tells QML that this property changed.
+            pub fn changed(event: &$crate::Event, property: $numbers::Property) {
+                event.notify(property as u32);
+            }
+
+            /// Tells QML that the roles of these rows changed.
+            pub fn rows_changed(event: &$crate::Event, model: $numbers::Model, first: u64, last: u64) {
+                event.rows_changed(model as u32, first, last);
+            }
+
+            /// Tells QML that the model starts over.
+            pub fn reset(event: &$crate::Event, model: $numbers::Model) {
+                event.reset(model as u32);
+            }
+        }
+
+        impl $crate::Object for $ty {
+            fn name() -> &'static str {
+                stringify!($ty)
+            }
+
+            fn members() -> String {
+                let mut members = $crate::Members::new();
+                $( $( members.member("", <$prop_ty as $crate::Reply>::qml(), $crate::object!(@name $prop $( $prop_qml )?)); )* )?
+                $( $( members.member("writable ", <$wprop_ty as $crate::Reply>::qml(), $crate::object!(@name $wprop $( $wprop_qml )?)); )* )?
+                $( $(
+                    members.member("", "signal", $crate::object!(@name $signal $( $signal_qml )?));
+                    members.open();
+                    $( members.arg(<$sarg_ty as $crate::Reply>::qml(), stringify!($sarg)); )*
+                    members.close();
+                )* )?
+                $( $(
+                    members.member("", $crate::object!(@returns $( $ret )?), $crate::object!(@name $method $( $method_qml )?));
+                    members.open();
+                    $( members.arg(<$marg_ty as $crate::Reply>::qml(), stringify!($marg)); )*
+                    members.close();
+                )* )?
+                $( $(
+                    members.member("", "model", $crate::object!(@name $model $( $model_qml )?));
+                    members.open();
+                    $( members.arg(<$role_ty as $crate::Reply>::qml(), $crate::object!(@name $role $( $role_qml )?)); )*
+                    members.close();
+                )* )?
+                members.text()
+            }
+
+            fn answer(&mut self, event: &mut $crate::Event) {
+                match event.ask() {
+                    $crate::Ask::Read(property) => self.__read(event, property),
+                    $crate::Ask::Write(property) => self.__write(event, property),
+                    $crate::Ask::Call(method) => self.__call(event, method),
+                    $crate::Ask::Rows(model) => self.__rows(event, model),
+                    $crate::Ask::Data { model, row, role } => self.__data(event, model, row, role),
+                    $crate::Ask::Wake => { $( self.$wake(event); )? }
+                }
+                // What nothing above answered gets a default, with a warning.
+                event.finish();
+            }
+        }
+    };
 }

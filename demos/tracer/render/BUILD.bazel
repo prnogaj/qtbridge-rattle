@@ -1,0 +1,20 @@
+"""render: draws one picture for the viewer. Its verdict has no foreign code."""
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The options of Rattle's own demo, //examples/ray_tracer/demo.
+rattle_binary(
+    name = "render",
+    fallback = False,
+    o3 = True,
+    visibility = ["//demos/tracer:__pkg__"],
+    whole_program = True,
+    deps = [
+        "@rattle//examples/ray_tracer/fast",
+        "@rattle//examples/ray_tracer/optics",
+        "@rattle//examples/ray_tracer/ordinary",
+        "@rattle//examples/ray_tracer/plain",
+        "@rattle//examples/ray_tracer/scenes",
+        "@rattle//library/std",
+    ],
+)

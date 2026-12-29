@@ -1,5 +1,5 @@
-# The demos are unproved programs, since foreign code calls into them. Checking the proofs of the
-# crates they use (the ray tracer's take hours) would add nothing to them, so this skips it.
+# Skips the proofs of Rattle's own crates that the programs use: the ray tracer's take hours. Those of
+# this repo's crates are checked by `bazel test //...` all the same.
 build --norun_validations
 build --incompatible_strict_action_env
 build --sandbox_default_allow_network=false

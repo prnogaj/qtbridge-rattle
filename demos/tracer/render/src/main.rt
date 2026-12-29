@@ -1,0 +1,44 @@
+//! Renders one picture for the viewer, which runs this once for each pass:
+//!
+//!     render SCENE plain|fast WIDTH HEIGHT
+//!
+//! It writes how many seconds the renderer took, as a little-endian double, and then the pixels, of
+//! 3 bytes each. If there is no such picture, it writes why.
+//!
+//! It is a program of its own because its verdict and the viewer's can't be one. The fast kernel is
+//! an `asm fn`, which Rattle refuses beside foreign code such as Qt. This one has no foreign code,
+//! so its verdict has no axioms of ours.
+
+#![dialect(Rust)]
+
+use std::io::Write;
+use std::time::Instant;
+
+fn picture() -> Result<Vec<u8>, String> {
+    let word = |at| std::env::args().nth(at).ok_or(String::from("usage: render SCENE plain|fast WIDTH HEIGHT"));
+    let number = |at| word(at)?.parse::<u16>().map_err(|_| String::from("The size is no number"));
+    let name = word(1)?;
+    let renderer = word(2)?;
+    let scene = scenes::named(&name, number(3)?, number(4)?).ok_or(format!("No scene is called {}", name))?;
+    if ordinary::check(&scene).is_err() {
+        return Err(String::from("The scene is refused"));
+    }
+
+    let start = Instant::now();
+    let pixels = if renderer.as_str() == "plain" { plain::render(&scene) } else { fast::render(&scene) };
+    let seconds = start.elapsed().as_secs_f64();
+
+    let mut bytes = seconds.to_le_bytes().to_vec();
+    for pixel in pixels {
+        bytes.extend_from_slice(&[pixel.red, pixel.green, pixel.blue]);
+    }
+    Ok(bytes)
+}
+
+fn main() {
+    let bytes = match picture() {
+        Ok(bytes) => bytes,
+        Err(why) => why.into_bytes(),
+    };
+    std::io::stdout().write_all(&bytes).unwrap();
+}

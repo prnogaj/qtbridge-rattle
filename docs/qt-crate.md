@@ -216,7 +216,7 @@ fn render(&mut self, this: &Object, width: i64, height: i64) {
 - `Object` and `Model` may be sent to other threads, which may notify, emit, `reset` and `changed` from there. QML hears of it on the GUI thread, on the next turn of its event loop.
 - State that both threads use goes behind a `Mutex` or atomics, as Rattle requires anyway.
 - Objects, models and `expose` belong to the GUI thread. Making one elsewhere aborts.
-- A newer job usually supersedes an older one. [demos/tracer](../demos/tracer/src/main.rt) gives each job a ticket and drops the results of stale ones.
+- A newer job usually supersedes an older one. Give each job a ticket, a number that each new one raises, and drop the results of stale ones under the lock that has it.
 
 [qt/tests/counter](../qt/tests/counter/src/main.rt) has the smallest complete example: `count_up` notifies and publishes a picture from a thread, then emits, and its check waits for the signal and loads the picture.
 

@@ -8,7 +8,8 @@ them, and writes OUT_DIR/qmldir and OUT_DIR/<uri>.qmltypes for the module URI. A
 `singleton` is the singleton of that name, which `expose()` registers at run time. Gadgets are
 value types. qmllint, given OUT_DIR's parent as an import folder, then checks QML's use of them.
 
-In a program with a verdict, it reads each call `served::object(b"Name", b"members")` instead.
+In a program with a verdict, it reads each `served::object!` declaration instead, and each call
+`served::object(b"Name", b"members")` that gives the members in the text.
 
 Classes made at run time with `Class::new`, and objects exposed with `Object::expose`, aren't
 declarations, so they aren't here. A type this doesn't know is an error, not a guess.
@@ -125,7 +126,9 @@ def parse_args(text):
     return args
 
 
-def parse_class(body):
+def parse_class(body, served=False):
+    """The class of a `qobject!`, or of a `served::object!`, which starts with `mod name;` and may
+    have `models` and `wake`."""
     m = re.match(r"\s*(singleton\s+)?(\w+)\s*\{", body)
     if not m:
         raise Error(f"bad qobject! {body.strip()[:40]!r}")
@@ -134,8 +137,17 @@ def parse_class(body):
         raise Error(f"text after the class: {body[end:].strip()[:40]!r}")
     cls = {"name": m.group(2), "singleton": bool(m.group(1)),
            "properties": [], "signals": [], "methods": []}
+    models = []  # The runtime declares them after the other properties.
     for word, text in sections(body[m.end():end - 1]):
+        if word == "wake" and served:
+            continue
         for item in split_top(text):
+            if word == "models" and served:
+                mm = re.fullmatch(NAMED + r"\s*\{.*\}", item, re.S)
+                if not mm:
+                    raise Error(f"bad models entry {item!r}")
+                models.append((qml_name(mm), "Model", False))
+                continue
             if word in ("properties", "writable"):
                 pm = re.fullmatch(NAMED + r"\s*:\s*(.+?)" + (r"\s*=>\s*\w+" if word == "writable" else ""), item, re.S)
                 if not pm:
@@ -151,6 +163,7 @@ def parse_class(body):
                 raise Error(f"unknown section {word!r} of {cls['name']}")
     # Read-only properties come first, as the macro declares them, so the indexes match.
     cls["properties"].sort(key=lambda p: p[2])
+    cls["properties"] += models
     return cls
 
 
@@ -192,6 +205,8 @@ def served_objects(text):
     constants = dict(re.findall(r'\bconst\s+(\w+)\s*:[^=;]*=\s*b"([^"\\]*)"\s*;', text))
     for call in re.finditer(r"\bserved::object\s*\(", text):
         m = re.compile(r'\s*b"(\w+)"\s*,\s*(?:b"([^"\\]*)"|(\w+))\s*,?\s*\)').match(text, call.end())
+        if re.compile(r"\s*(\w+)::name\(\)").match(text, call.end()):
+            continue  # The members are those of an `object!`.
         if not m or (m.group(3) and m.group(3) not in constants):
             raise Error('served::object takes b"Name", and b"members" or a constant of this file')
         cls = {"name": m.group(1), "singleton": True, "properties": [], "signals": [], "methods": []}
@@ -302,6 +317,11 @@ def main(argv):
                 if "$" in body:
                     continue
                 c = parse_class(body)
+                c["file"] = path
+                classes.append(c)
+            for body in macro_blocks(text, "served::object"):
+                c = parse_class(re.sub(r"^\s*mod\s+\w+\s*;", "", body), served=True)
+                c["singleton"] = True
                 c["file"] = path
                 classes.append(c)
             for c in served_objects(text):

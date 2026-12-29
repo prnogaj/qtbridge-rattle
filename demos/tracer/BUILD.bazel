@@ -1,21 +1,12 @@
-"""A viewer for Rattle's verified ray tracer. bazel run //demos/tracer"""
+"""A viewer for Rattle's verified ray tracer, with a verdict. bazel run //demos/tracer"""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_test", "rattle_qt_proved_app")
 
-# src/main.rt, with qml/ built in as qrc:/qt/qml/tracer/. The ray tracer's crates keep their
-# proofs; .bazelrc skips checking them again. Built unproved, they render at about half the speed
-# of Rattle's proved demo (docs/troubleshooting.md).
-rattle_qt_app(
+# src/main.rt, with qml/ built in as qrc:/qt/qml/tracer/. It runs render/ from its own folder.
+rattle_qt_proved_app(
     name = "tracer",
     cc_deps = ["//demos/common:qml"],
-    o3 = True,
-    deps = [
-        "@rattle//examples/ray_tracer/fast",
-        "@rattle//examples/ray_tracer/optics",
-        "@rattle//examples/ray_tracer/ordinary",
-        "@rattle//examples/ray_tracer/plain",
-        "@rattle//examples/ray_tracer/scenes",
-    ],
+    programs = ["//demos/tracer/render"],
 )
 
 qml_test(

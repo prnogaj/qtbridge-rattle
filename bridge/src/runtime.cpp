@@ -56,7 +56,11 @@
 #include <new>
 #include <vector>
 
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // ---- Values -----------------------------------------------------------------
@@ -1550,7 +1554,7 @@ struct Serving {
     rb_ret *out = nullptr;
     const Served *served = nullptr;
     std::unique_ptr<rb_args> pushed; // for the next signal
-    uint32_t objects = 0;
+    std::vector<const Served *> objects; // by id
 };
 
 Serving &serving()
@@ -1774,7 +1778,8 @@ uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *m
 {
     requireGuiThread("rb_served_object");
     rb_class *cls = rb_class_new(name, name_len);
-    auto *served = new Served{cls, serving().objects++}; // Lives until the exit, as the object does.
+    auto *served = new Served{cls, uint32_t(serving().objects.size())}; // Lives until the exit, as the object does.
+    serving().objects.push_back(served);
     const auto declare = [cls](const QByteArray &text, auto function, auto... more) {
         function(cls, reinterpret_cast<const uint8_t *>(text.constData()), size_t(text.size()), more...);
     };
@@ -1817,6 +1822,87 @@ uint32_t rb_served_object(const uint8_t *name, size_t name_len, const uint8_t *m
     served->object = rb_object_new(cls, served);
     rb_expose(name, name_len, served->object);
     return served->id;
+}
+
+// The id is checked on the GUI thread, where objects are made. A verdict assumes that this
+// returns, so misuse is a warning and not an abort.
+void rb_served_wake(uint32_t object)
+{
+    // Not `enqueue`: what a call queues is delivered as it ends, so an object that wakes itself for
+    // each step of some work would keep Qt from anything else.
+    QCoreApplication *app = QCoreApplication::instance();
+    if (!app) {
+        qWarning("rattlebridge: rb_served_wake before rb_served_init wakes nothing");
+        return;
+    }
+    const auto wake = [object] {
+        const auto &objects = serving().objects;
+        if (object >= objects.size()) {
+            qWarning("rattlebridge: there is no served object %u to wake", object);
+            return;
+        }
+        const CallScope scope(CallScope::Act);
+        rb_event event = {};
+        event.kind = RB_WAKE;
+        ask(*objects[object], event, nullptr, nullptr);
+    };
+    QMetaObject::invokeMethod(app, wake, Qt::QueuedConnection);
+}
+
+// A verdict assumes nothing of what the program writes, but that this returns no more than fits.
+size_t rb_program_output(const uint8_t *command, size_t command_len, uint8_t *output, size_t output_len)
+{
+    QList<QByteArray> words = bytes(command, command_len).split('\0');
+    const auto refuse = [&words](const char *why) {
+        qWarning("rattlebridge: can't run %s: %s", words[0].constData(), why);
+        return size_t(0);
+    };
+    if (words[0].isEmpty())
+        return refuse("it has no path");
+    if (!words[0].startsWith('/')) {
+        const QByteArray self = QFile::encodeName(QFileInfo(QStringLiteral("/proc/self/exe")).canonicalPath());
+        words[0].prepend(self + '/');
+    }
+    std::vector<char *> argv;
+    for (QByteArray &word : words)
+        argv.push_back(word.data());
+    argv.push_back(nullptr);
+
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC) != 0)
+        return refuse(strerror(errno));
+    const pid_t parent = getpid();
+    const pid_t child = fork();
+    if (child == 0) {
+        // Other threads may have held locks as it forked, so only system calls until the exec.
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != parent || dup2(ends[1], STDOUT_FILENO) < 0)
+            _exit(127);
+        execv(argv[0], argv.data());
+        _exit(127);
+    }
+    const int forkError = errno;
+    close(ends[1]);
+    if (child < 0) {
+        close(ends[0]);
+        return refuse(strerror(forkError));
+    }
+    size_t got = 0;
+    while (got < output_len) {
+        const ssize_t n = read(ends[0], output + got, output_len - got);
+        if (n > 0)
+            got += size_t(n);
+        else if (n == 0 || errno != EINTR)
+            break;
+    }
+    // What it still writes has nowhere to go, so it gets SIGPIPE.
+    close(ends[0]);
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 127 && got == 0)
+        return refuse("it can't be executed");
+    return got;
 }
 
 void rb_served_start(const uint8_t *url, size_t url_len)

@@ -1,7 +1,9 @@
-//! Every kind of member that a served object can have, checked by qml/Main.qml. Two objects, to
-//! see that each event says whose it is.
+//! Every kind of member that a served object can have, checked by qml/Main.qml. `Every` answers
+//! each event by hand, and `Other` has `object!` do so. With two of them, each event says whose it is.
 
-use served::{Arg, Ask, Event};
+use std::thread;
+
+use served::{Arg, Ask, Event, Object};
 
 const NAME: u32 = 0;
 const RATIO: u32 = 1;
@@ -12,6 +14,9 @@ const SAME: u32 = 1;
 const ALL: u32 = 2;
 const WRONG: u32 = 3;
 const GROW: u32 = 4;
+const NUDGE: u32 = 5;
+const PICTURE: u32 = 6;
+const RUN: u32 = 7;
 
 const TOLD: u32 = 0;
 
@@ -24,6 +29,104 @@ struct State {
     ratio: f64,
     on: bool,
     rows: i32,
+}
+
+#[derive(Drop)]
+struct Other {
+    word: String,
+    size: f64,
+    woken: i32,
+}
+
+served::object! {
+    mod members;
+    Other {
+        properties { seven: i32, times_woken as timesWoken: i32 }
+        writable { word: String => set_word, half_size as halfSize: f64 => set_half_size }
+        signals { heard(word: String, size: f64, on: bool, count: i32, last: i32), quiet() }
+        methods {
+            hear(word: String, size: f64, on: bool, count: i32) -> String,
+            is_even as isEven(n: i32) -> bool,
+            stir(),
+        }
+        models {
+            letters { letter: String, letter_at as at: i32 },
+            sizes { size_at as at: f64 },
+        }
+        wake { wake }
+    }
+}
+
+impl Other {
+    fn seven(&self) -> i32 {
+        7
+    }
+
+    fn times_woken(&self) -> i32 {
+        self.woken
+    }
+
+    fn word(&self) -> String {
+        self.word.clone()
+    }
+
+    fn set_word(&mut self, event: &Event, word: String) {
+        self.word = word;
+        Other::changed(event, members::Property::word);
+        Other::reset(event, members::Model::letters);
+    }
+
+    fn half_size(&self) -> f64 {
+        self.size
+    }
+
+    fn set_half_size(&mut self, event: &Event, size: f64) {
+        self.size = size;
+        Other::changed(event, members::Property::half_size);
+        Other::rows_changed(event, members::Model::sizes, 0, 0);
+    }
+
+    fn hear(&mut self, event: &Event, word: String, size: f64, on: bool, count: i32) -> String {
+        Other::heard(event, word.clone(), size, on, count, -1);
+        Other::quiet(event);
+        word
+    }
+
+    fn is_even(&mut self, _event: &Event, n: i32) -> bool {
+        n & 1 == 0
+    }
+
+    fn stir(&mut self, event: &Event) {
+        event.waker().wake();
+    }
+
+    fn wake(&mut self, event: &Event) {
+        self.woken = self.woken.wrapping_add(1);
+        Other::changed_all(event);
+    }
+
+    fn letters(&self) -> usize {
+        self.word.len()
+    }
+
+    fn letter(&self, row: usize) -> String {
+        match self.word.as_bytes().get(row) {
+            Some(byte) => String::from_utf8(vec![*byte]).unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    fn letter_at(&self, row: usize) -> i32 {
+        if row < 100 { row as i32 } else { 100 }
+    }
+
+    fn sizes(&self) -> usize {
+        1
+    }
+
+    fn size_at(&self, _row: usize) -> f64 {
+        self.size
+    }
 }
 
 fn write(state: &mut State, event: &Event, property: u32) {
@@ -48,6 +151,7 @@ fn write(state: &mut State, event: &Event, property: u32) {
     event.notify(property);
 }
 
+#[unconfined]
 fn call(state: &mut State, event: &mut Event, method: u32)
     ensures { event.new.wants ≡ 0 }
 {
@@ -80,22 +184,34 @@ fn call(state: &mut State, event: &mut Event, method: u32)
             state.rows = 3;
             event.reset(NUMBERS);
         }
+        // From another thread, and from this one.
+        NUDGE => {
+            let waker = event.waker();
+            waker.wake();
+            thread::spawn_detached(move || waker.wake());
+        }
+        // What the program at argument 0 writes, given argument 1, or the first six bytes of it.
+        RUN if event.wants_string() => {
+            if let (Some(program), Some(word)) = (event.string(0), event.string(1)) {
+                let mut output = [0; 6];
+                let len = served::program_output(&[program.as_str(), word.as_str()], &mut output);
+                event.reply_string(output.get(..len).unwrap_or_default());
+            }
+        }
+        PICTURE if event.wants_bool() => {
+            let short = served::publish(b"dot", 2, 1, &[255, 0, 0]);
+            let good = served::publish(b"dot", 2, 1, &[255, 0, 0, 0, 0, 255]);
+            event.reply_bool(good && !short);
+        }
         _ => {}
     }
     event.finish();
 }
 
+#[unconfined]
 fn answer(state: &mut State, event: &mut Event)
     ensures { event.new.wants ≡ 0 }
 {
-    if event.object() == 1 {
-        // `Other` has one property.
-        if event.wants_int() {
-            event.reply_int(7);
-        }
-        event.finish();
-        return;
-    }
     match event.ask() {
         Ask::Read(NAME) if event.wants_string() => event.reply_string(state.name.as_bytes()),
         Ask::Read(RATIO) if event.wants_double() => event.reply_double(state.ratio),
@@ -108,27 +224,37 @@ fn answer(state: &mut State, event: &mut Event)
         Ask::Data { model: NUMBERS, row, role: 0 } if event.wants_double() => {
             event.reply_double(if row == 0 { 0.5 } else { 1.5 });
         }
+        Ask::Wake => {
+            event.emit(TOLD, &[Arg::Bool(true), Arg::Int(0), Arg::Double(0.0), Arg::Text(b"woken")]);
+        }
         Ask::Data { model: NUMBERS, row: _, role: 1 } if event.wants_string() => event.reply_string(b"row"),
         _ => {}
     }
     event.finish();
 }
 
+#[unconfined]
 fn main() -> u8 {
     served::init();
     served::object(
         b"Every",
         b"writable string name; writable double ratio; writable bool on; int unanswered;
           string join(string a, string b); double same(double of);
-          void all(bool a, int b, double c, string d); bool wrong(); void grow();
+          void all(bool a, int b, double c, string d); bool wrong(); void grow(); void nudge();
+          bool picture(); string run(string program, string word);
           signal told(bool a, int b, double c, string d);
           model numbers(double value, string label); model words(string word)",
     );
-    served::object(b"Other", b"int seven");
+    served::object(Other::name().as_bytes(), Other::members().as_bytes());
     let mut event = served::start(b"qrc:/qt/qml/every/Main.qml");
+    let mut other = Other { word: String::from("a"), size: 0.5, woken: 0 };
     let mut state = State { name: String::new(), ratio: 0.25, on: false, rows: 1 };
     while served::next(&mut event) {
-        answer(&mut state, &mut event);
+        if event.object() == 1 {
+            other.answer(&mut event);
+        } else {
+            answer(&mut state, &mut event);
+        }
     }
     served::status()
 }
