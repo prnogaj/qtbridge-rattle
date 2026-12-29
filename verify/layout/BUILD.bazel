@@ -1,6 +1,6 @@
 """Layout checks: proofs, by Z3, about a program's window at every size it can have.
 
-    bazel test //demos/life:layout_test    one program's, made with qml_layout_test (bazel/defs.bzl)
+    bazel test //demos/life:verify_layout  one program's, made with qml_verify (bazel/defs.bzl)
     bazel test //verify/layout:cases_test  the checker, against the windows in tests/
 """
 
@@ -10,6 +10,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 exports_files([
     "check.py",
     "Dump.qml",
+    "plugins.qmltypes",
 ])
 
 genrule(

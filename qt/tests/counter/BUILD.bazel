@@ -1,6 +1,6 @@
 """A test of every section of qt::qobject!. Its QML (qml/Main.qml) is the check itself."""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_lint_test", "qml_test", "rattle_qt_app")
 
 rattle_qt_app(name = "counter")
 
@@ -9,4 +9,9 @@ qml_test(
     size = "small",
     check = "qml/Main.qml",
     program = ":counter",
+)
+
+qml_lint_test(
+    name = "lint_test",
+    size = "small",
 )

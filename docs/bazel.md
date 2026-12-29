@@ -3,7 +3,7 @@
 Rattle builds with Bazel, so the bridge does too. The rules are in [bazel/defs.bzl](../bazel/defs.bzl):
 
 ```python
-load("//bazel:defs.bzl", "qml_layout_test", "qml_module", "qml_test", "rattle_qt_app", "rattle_qt_proved_app")
+load("//bazel:defs.bzl", "qml_layout_test", "qml_lint_test", "qml_module", "qml_test", "qml_verify", "rattle_qt_app", "rattle_qt_proved_app")
 ```
 
 ## rattle_qt_app
@@ -73,18 +73,43 @@ qml_test(
 
 An `sh_test` that runs `program` offscreen with `check` in place of its own QML (`RB_LOAD_QML`). The check passes with `Qt.exit(0)` and fails with any other status. `scripts/check_with_rustc.sh` runs the same checks on the programs as rustc builds them.
 
-## qml_layout_test
+## qml_verify
 
 ```python
-qml_layout_test(
-    name = "layout_test",
-    size = "small",
+qml_verify(
+    name = "verify",
+    modules = {"common": "//demos/common:qml"},
     program = ":life",
     states = "tests/life_states.qml",
 )
 ```
 
-Proves that the program's window holds its layout at every size it can have: [Layout](verification.md#layout). `states` is a QML file with [states](verification.md#states) to prove besides the one the window opens in. `folders` gives the program environment variables with the absolute paths of folders of the package, and `data` the files in them, as `demos/tracer` does for its pictures. `uri` is the program's, if it has one that isn't its package's last folder. The first such test fetches Z3, about 30 MB, from its release on GitHub ([bazel/z3.bzl](../bazel/z3.bzl)).
+Verifies a program's QML ([Verifying QML](verification.md)). `bazel test //demos/life:verify` runs its two tests: `verify_lint`, a `qml_lint_test`, and `verify_layout`, a `qml_layout_test`. It takes their arguments and gives each its own, except that `size` is `lint_size` and `layout_size`, both `small` by default.
+
+## qml_lint_test
+
+Runs qmllint with the Verify plugin over a package's QML: any warning fails it. It finds uses of the backend that its declarations don't allow, binding loops, and input that Tab can't reach or leave. It builds neither the program nor anything with Rattle's compiler. Use it alone for QML without a window of its own, as `demos/common` does.
+
+| Attribute | |
+|---|---|
+| `srcs` | The QML files. By default all under `qml/` and `tests/`. |
+| `backend` | The Rattle sources that declare the program's objects. By default all under `src/`. |
+| `uri` | The program's module's URI, if it isn't the package's last folder. |
+| `modules` | The other modules that the files import, each URI with its `qml_module`. |
+
+## qml_layout_test
+
+Proves that the program's window holds its layout at every size it can have: [Layout](verification.md#layout).
+
+| Attribute | |
+|---|---|
+| `program` | The program. |
+| `uri` | Its module's URI, if it isn't the package's last folder. |
+| `states` | A QML file with [states](verification.md#states) to prove besides the one the window opens in. |
+| `folders` | Environment variables for the program, with the absolute paths of folders of the package, as `demos/tracer` has for its pictures. |
+| `data` | The files in them. |
+
+The first such test fetches Z3, about 30 MB, from its release on GitHub ([bazel/z3.bzl](../bazel/z3.bzl)).
 
 ## How Qt is found
 

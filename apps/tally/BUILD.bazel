@@ -1,6 +1,6 @@
 """tally: the smallest bridge program with a verdict. bazel run //apps/tally"""
 
-load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_proved_app")
+load("//bazel:defs.bzl", "qml_test", "qml_verify", "rattle_qt_proved_app")
 
 rattle_qt_proved_app(name = "tally")
 
@@ -11,10 +11,9 @@ qml_test(
     program = ":tally",
 )
 
-# The window's layout, proved for every size it can have.
-qml_layout_test(
-    name = "layout_test",
-    size = "small",
+# The QML's types, binding loops and focus, and the window's layout at every size and in each state.
+qml_verify(
+    name = "verify",
     program = ":tally",
     states = "tests/tally_states.qml",
 )

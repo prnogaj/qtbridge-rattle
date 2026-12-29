@@ -4,9 +4,22 @@ A program's QML is checked in three layers, the first two before it runs:
 
 1. **Types.** A program's backend objects are singletons of its QML module, and [scripts/qmltypes.py](../scripts/qmltypes.py) writes their types from the `qobject!` and `gadget!` declarations ([Singletons](qt-crate.md#singletons)). qmllint then checks each use of the backend, such as a misspelt property or a gadget's field.
 2. **Dependencies.** Verify, a qmllint plugin in [verify/](../verify), checks what the properties of a file depend on. It finds binding loops, and input that Tab can't reach or can't leave.
-3. **Layout.** `qml_layout_test` proves, with the solver Z3, that a program's window holds its layout at every size it can have ([Layout](#layout)).
+3. **Layout.** The checker in [verify/layout/](../verify/layout) proves, with the solver Z3, that a program's window holds its layout at every size it can have ([Layout](#layout)).
 
-[scripts/lint_qml.sh](../scripts/lint_qml.sh) builds Verify with Bazel and runs qmllint with it over the repo's QML; any warning fails it. `bazel test //verify/...` checks the plugin against the files in [verify/tests](../verify/tests).
+A program declares all three with one rule, and `bazel test //demos/life:verify` runs them:
+
+```python
+qml_verify(
+    name = "verify",
+    modules = {"common": "//demos/common:qml"},
+    program = ":life",
+    states = "tests/life_states.qml",
+)
+```
+
+It makes `verify_lint`, for types and dependencies, and `verify_layout`. [bazel.md](bazel.md#qml_verify) has its arguments.
+
+[scripts/lint_qml.sh](../scripts/lint_qml.sh) does what the lint tests do for all of the repo's QML at once, without Rattle's compiler: both run [verify/lint.py](../verify/lint.py). `bazel test //verify/...` checks the plugin against the files in [verify/tests](../verify/tests).
 
 ## Binding loops
 
@@ -63,7 +76,7 @@ A Repeater's delegates count as children of the Repeater's parent, which is what
 
 ### Components in other files
 
-qmllint shows a plugin one file at a time. So with `VERIFY_SUMMARIES` set to a folder, Verify writes there what each property of a file's root follows among the root's others, and reads it where another file uses the component. [verify/summarize.sh](../verify/summarize.sh) runs qmllint until the summaries settle, and a last run gives the warnings. `lint_qml.sh` does both. A loop inside a component is reported in its own file only. Without `VERIFY_SUMMARIES`, other files' components aren't followed.
+qmllint shows a plugin one file at a time. So with `VERIFY_SUMMARIES` set to a folder, Verify writes there what each property of a file's root follows among the root's others, and reads it where another file uses the component. [verify/summarize.sh](../verify/summarize.sh) runs qmllint until the summaries settle, and a last run gives the warnings. `lint.py` does both. A loop inside a component is reported in its own file only. Without `VERIFY_SUMMARIES`, other files' components aren't followed.
 
 ### Not followed yet
 
@@ -99,16 +112,7 @@ They look at the source only. They don't know what is visible or enabled, whethe
 
 ## Layout
 
-```python
-qml_layout_test(
-    name = "layout_test",
-    size = "small",
-    program = ":life",
-    states = "tests/life_states.qml",
-)
-```
-
-This test proves three things of what a window shows, for each of its sizes, from `minimumWidth` x `minimumHeight` to its maximum, or 3840 x 2160 if it has none:
+`qml_verify`'s layout test, a `qml_layout_test`, proves three things of what a window shows, for each of its sizes, from `minimumWidth` x `minimumHeight` to its maximum, or 3840 x 2160 if it has none:
 
 - no item sticks out of its parent;
 - no text or control in it is smaller than what is in it (a text that wraps or elides may be narrower);
@@ -192,7 +196,7 @@ VERIFY_SUMMARIES=/tmp/summaries qmllint -P "$plugins" *.qml
 
 A check is a logging category and a pass:
 
-1. Add the category to [verify/plugin/verify.json](../verify/plugin/verify.json), with `"defaultSeverity": "warning"`: without it, qmllint shows the warning as info and `lint_qml.sh` lets it through.
+1. Add the category to [verify/plugin/verify.json](../verify/plugin/verify.json), with `"defaultSeverity": "warning"`: without it, qmllint shows the warning as info and `lint.py` lets it through.
 2. Give its warnings the id `Plugin.Verify.<category>`, the name qmllint registers for a category of a plugin that isn't Qt's. A different id matches no category, and its warnings are info too.
 3. Register a pass in `VerifyPlugin::registerPasses`. qmllint calls a pass's `onBinding` and `onRead` in its own order, not the source's. A check that needs the whole file, as `Loops` does, must give the same result in any order.
 4. Add a file to `verify/tests` for each case. Its `// expect: <message>` lines are the warnings it must get, in any order, and a file without them must get none. Its `// qt:` lines are what Qt reports, or `silent` and why. A file whose name starts with a capital is a component for the others to use. Add a file of near misses, as [clean.qml](../verify/tests/clean.qml) is for loops.

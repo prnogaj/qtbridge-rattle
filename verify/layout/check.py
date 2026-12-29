@@ -328,6 +328,11 @@ class Model:
     # ---- Bindings
 
     def expression(self, tree):
+        if tree.get("op") in ("and", "or"):
+            # In JS these give one of the two values: `a || b` is a, unless that is 0.
+            first, second = tree["of"]
+            a, b = self.expression(first), self.expression(second)
+            return choose(self.condition(first), a, b) if tree["op"] == "or" else choose(self.condition(first), b, a)
         term = self.read(tree)
         if term is None or isinstance(term, (bool, tuple)):
             if self.defining:

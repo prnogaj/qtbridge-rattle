@@ -24,6 +24,98 @@ def qml_test(name, program, check, **kwargs):
         **kwargs
     )
 
+def qml_verify(name, program, uri = None, srcs = None, backend = None, modules = {}, states = None, folders = {}, data = [], lint_size = "small", layout_size = "small", **kwargs):
+    """Verifies a program's QML: `bazel test :NAME` runs all of it.
+
+    It makes two tests, and the test_suite NAME of both:
+
+      - NAME_lint, a qml_lint_test: each use of the backend has the right type, no properties depend
+        on each other in a loop, and Tab reaches all that takes input and gets stuck nowhere;
+      - NAME_layout, a qml_layout_test: the window holds its layout at every size it can have.
+
+    Args:
+      name: the test_suite, such as "verify".
+      program: the program, a rattle_qt_app or a rattle_qt_proved_app.
+      uri: its QML module's URI, as the program has it.
+      srcs: for qml_lint_test.
+      backend: for qml_lint_test.
+      modules: for qml_lint_test.
+      states: for qml_layout_test.
+      folders: for qml_layout_test.
+      data: for qml_layout_test.
+      lint_size: NAME_lint's size.
+      layout_size: NAME_layout's size.
+      **kwargs: for both tests, such as tags.
+    """
+    qml_lint_test(
+        name = name + "_lint",
+        size = lint_size,
+        srcs = srcs,
+        backend = backend,
+        modules = modules,
+        uri = uri,
+        **kwargs
+    )
+    qml_layout_test(
+        name = name + "_layout",
+        size = layout_size,
+        data = data,
+        folders = folders,
+        program = program,
+        states = states,
+        uri = uri,
+        **kwargs
+    )
+    native.test_suite(
+        name = name,
+        tests = [name + "_lint", name + "_layout"],
+    )
+
+def qml_lint_test(name, uri = None, srcs = None, backend = None, modules = {}, **kwargs):
+    """Runs qmllint, with the Verify plugin, over a package's QML. Any warning fails it.
+
+    It needs neither the program nor Rattle's compiler. docs/verification.md says what it finds.
+
+    Args:
+      name: the test.
+      uri: the program's QML module's URI. By default the package's last folder.
+      srcs: the QML files. By default all under qml/ and tests/.
+      backend: the program's Rattle sources, whose declarations give the types of its objects. By
+        default all under src/, if there are any.
+      modules: the other QML modules that the files import, each URI with its qml_module, as
+        {"common": "//demos/common:qml"}.
+      **kwargs: for sh_test, such as size or tags.
+    """
+    uri = uri or native.package_name().split("/")[-1]
+    srcs = native.glob(["qml/**/*.qml", "tests/**/*.qml"], allow_empty = True) if srcs == None else srcs
+    backend = native.glob(["src/**/*.rt"], allow_empty = True) if backend == None else backend
+    if not srcs:
+        fail("%s has no QML files to lint" % name)
+    files = {
+        module: native.package_relative_label(target).same_package_label(native.package_relative_label(target).name + "_files")
+        for module, target in modules.items()
+    }
+    sh_test(
+        name = name,
+        srcs = [Label("//verify:lint.py")],
+        args = ["--%s=$(rootpath %s)" % (option, label) for option, label in _LINT.items()] + [
+            "'--module=%s $(rootpaths %s)'" % (module, label)
+            for module, label in files.items()
+        ] + (
+            ["'--backend=%s %s'" % (uri, " ".join(["$(rootpath %s)" % source for source in backend]))] if backend else []
+        ) + ["$(rootpath %s)" % src for src in srcs],
+        data = list(_LINT.values()) + list(files.values()) + srcs + backend,
+        **kwargs
+    )
+
+_LINT = {
+    "qmllint": Label("@qt6//:qmllint"),
+    "plugin": Label("//verify:qmllint_plugins"),
+    "summarize": Label("//verify:summarize.sh"),
+    "qmltypes": Label("//scripts:qmltypes.py"),
+    "layout-types": Label("//verify/layout:plugins.qmltypes"),
+}
+
 def qml_layout_test(name, program, uri = None, states = None, folders = {}, data = [], **kwargs):
     """Proves that a program's window holds its layout at every size it can have.
 
@@ -183,7 +275,7 @@ def qml_module(name, uri, srcs, strip_prefix = "", visibility = None):
     can also `import <uri>`. A file with a `pragma Singleton` line is listed as a singleton.
 
     Args:
-      name: the cc_library to link into the program.
+      name: the cc_library to link into the program. NAME_files has its files.
       uri: the module's URI, such as "life" or "demos.life".
       srcs: files of this package: .qml files, images and other assets.
       strip_prefix: a folder of this package that holds them, such as "src", which is left out of
@@ -224,6 +316,12 @@ def qml_module(name, uri, srcs, strip_prefix = "", visibility = None):
             ),
             "$(location @qt6//:rcc) --name %s --output $(location %s) $(location %s)" % (name, cpp, qrc),
         ]),
+    )
+    # For qml_lint_test, where another package's QML imports this.
+    native.filegroup(
+        name = name + "_files",
+        srcs = srcs,
+        visibility = visibility,
     )
     cc_library(
         name = name,

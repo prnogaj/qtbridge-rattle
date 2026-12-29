@@ -1,6 +1,6 @@
 """A viewer for Rattle's verified ray tracer, with a verdict. bazel run //demos/tracer"""
 
-load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_proved_app")
+load("//bazel:defs.bzl", "qml_test", "qml_verify", "rattle_qt_proved_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/tracer/. It runs render/ from its own folder.
 rattle_qt_proved_app(
@@ -24,12 +24,13 @@ genrule(
     cmd = "{ printf 'P4\\n1280 720\\n'; head -c 115200 /dev/zero; } > $@",
 )
 
-# The window's layout, proved for every size it can have.
-qml_layout_test(
-    name = "layout_test",
-    size = "medium",
+# The QML's types, binding loops and focus, and the window's layout at every size and in each state.
+qml_verify(
+    name = "verify",
     data = [":pictures"],
     folders = {"RB_RATTLE_DIR": "tests/rattle"},
+    layout_size = "medium",
+    modules = {"common": "//demos/common:qml"},
     program = ":tracer",
     states = "tests/tracer_states.qml",
 )

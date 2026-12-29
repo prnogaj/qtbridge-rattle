@@ -61,7 +61,7 @@ apps/greeter/
 **BUILD.bazel**
 
 ```python
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_test", "qml_verify", "rattle_qt_app")
 
 rattle_qt_app(name = "greeter")
 
@@ -69,6 +69,11 @@ qml_test(
     name = "greeter_test",
     size = "small",
     check = "tests/greeter_check.qml",
+    program = ":greeter",
+)
+
+qml_verify(
+    name = "verify",
     program = ":greeter",
 )
 ```
@@ -143,6 +148,8 @@ import greeter
 ApplicationWindow {
     width: 400
     height: 200
+    minimumWidth: 300
+    minimumHeight: 150
     visible: true
 
     Column {
@@ -205,7 +212,13 @@ bazel test //apps/greeter:greeter_test
 
 A check that waits for something, such as a render on another thread, uses a `Connections` and a `Timer`, as [demos/tracer/tests/tracer_check.qml](../demos/tracer/tests/tracer_check.qml) does.
 
-The check replaces `Main.qml`, so it never loads it. `scripts/lint_qml.sh` runs qmllint over every QML file, `Main.qml` too, and fails on any warning. It knows each program's singletons from their `qobject!` declarations, so a misspelt `Greeter.nmae` is a warning.
+The check replaces `Main.qml`, so it never loads it. `qml_verify` looks at `Main.qml` itself:
+
+```bash
+bazel test //apps/greeter:verify
+```
+
+It knows the program's singletons from their `qobject!` declarations, so a misspelt `Greeter.nmae` fails it. So do properties that depend on each other in a loop, input that Tab can't reach, and a window size at which something doesn't fit: [Verifying QML](verification.md). `scripts/lint_qml.sh` does all but the last for every QML file of the repo, in seconds.
 
 Logic that needs no QML belongs in a crate of its own, tested with Rattle's own `#[test]` functions and `rattle_test`. Life's rules are one: [demos/life/rules](../demos/life/rules/BUILD.bazel), whose tests run with `bazel test //demos/life/rules:life_rules_test`. Such a crate can also be proved, as Life's is: [lib.rt](../demos/life/rules/src/lib.rt) never panics, and gives each cell what [specs/Lib.antt](../demos/life/rules/specs/Lib.antt) says. That test checks the proofs too. For a program that is proved as a whole, see [Programs with a verdict](proved-programs.md).
 

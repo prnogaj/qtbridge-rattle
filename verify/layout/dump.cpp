@@ -348,7 +348,8 @@ private:
         for (const QQuickItem *child : item->childItems())
             cells += child->isVisible() && !child->inherits("QQuickRepeater");
         out["cells"] = cells;
-        if (item->inherits("QQuickControl")) {
+        // A TextField and a TextArea are no Controls to C++, but have a background as those do.
+        if (item->inherits("QQuickControl") || item->inherits("QQuickTextField") || item->inherits("QQuickTextArea")) {
             out["contentItem"] = indexOf(item->property("contentItem").value<QQuickItem *>());
             out["background"] = indexOf(item->property("background").value<QQuickItem *>());
         }

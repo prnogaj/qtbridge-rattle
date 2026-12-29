@@ -10,7 +10,7 @@ bazel_dep(name = "rattle")
 qt = use_extension("//bazel:qt.bzl", "qt")
 use_repo(qt, "qt6")
 
-# Z3, which proves layouts. Only qml_layout_test fetches it.
+# Z3, which proves layouts. Only layout tests fetch it.
 z3 = use_extension("//bazel:z3.bzl", "z3")
 use_repo(z3, "z3")
 

@@ -12,7 +12,7 @@ Everything runs in Linux. On Windows, write the commands into a script and run i
 | Changed | Run |
 |---|---|
 | `qt/src/lib.rt`, a program's `src/` or QML | `scripts/check_with_rustc.sh`, then `bazel test //...` if Rattle's compiler is there |
-| any `.qml` | `scripts/lint_qml.sh`, and look at the window (below): the checks replace `Main.qml` |
+| any `.qml` | `scripts/lint_qml.sh`, `bazel test //<package>:verify` if Rattle's compiler is there, and look at the window (below): the checks replace `Main.qml` |
 | `verify/` | `bazel test //verify/...`, then `scripts/lint_qml.sh` |
 | `bridge/` | `bazel test //bridge/...`, `scripts/check_with_rustc.sh`, then `bazel test //...` if Rattle's compiler is there |
 | `bazel/` | `bazel build --nobuild //...` (analysis), then the tests above |
@@ -33,7 +33,8 @@ Is Rattle's compiler there? `test -x third_party/rattle/build/rattle`. Without i
 - **`[Plugin.Verify.unreachable]`, `[Plugin.Verify.focus-trap]`**: Tab can't reach, or can't leave, something that takes input. Add `activeFocusOnTab: true` and the keys that do what a click does, as `demos/life/qml/Board.qml` has; for a TextArea, set `KeyNavigation.tab` and its priority.
 - **qt_test** runs the same files in Qt and prints what Qt reported against each file's `// qt:` lines. A new Qt may report other properties of the same loop: check that it is the same loop, then change the line.
 - **verify_test** prints `PASS`/`FAIL` per file of `verify/tests`, with the warnings it wanted and got, and all of qmllint's output.
-- **layout_test** prints a line per state of the window, then `wrong:` (`wrong in <state>:`, a function of `tests/<name>_states.qml`) for a fault that Qt shows at the size given (fix the QML, raise the window's minimum size, or allow an overlay with `// layout: may overlap <why>`), `not proved:` for what the equations are too weak for (`no equation for` says why: write the size as a binding), and `Qt differs from the equations:` for a mistake in `verify/layout/check.py`.
+- **verify_lint** (and **lint_test**) prints what lint_qml.sh does, for one program. An import it can't resolve is missing from the rule's `modules`.
+- **verify_layout** prints a line per state of the window, then `wrong:` (`wrong in <state>:`, a function of `tests/<name>_states.qml`) for a fault that Qt shows at the size given (fix the QML, raise the window's minimum size, or allow an overlay with `// layout: may overlap <why>`), `not proved:` for what the equations are too weak for (`no equation for` says why: write the size as a binding), and `Qt differs from the equations:` for a mistake in `verify/layout/check.py`.
 - **misuse_test** prints `PASS`/`FAIL` per rule. A FAIL with `the bridge let '<mode>' through` means a guard is missing in `runtime.cpp`.
 
 ## Looking at the UI

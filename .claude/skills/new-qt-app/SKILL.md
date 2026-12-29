@@ -22,7 +22,7 @@ apps/<name>/
 ```python
 """<name>: <one line on what it shows>. bazel run //apps/<name>"""
 
-load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_test", "qml_verify", "rattle_qt_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/<name>/.
 rattle_qt_app(name = "<name>")
@@ -34,16 +34,16 @@ qml_test(
     program = ":<name>",
 )
 
-# The window's layout, proved for every size it can have. It needs a minimumWidth and minimumHeight.
-# For other states than the one it opens in, add states = "tests/<name>_states.qml" (docs/verification.md).
-qml_layout_test(
-    name = "layout_test",
-    size = "small",
+# The QML's types, binding loops and focus, and the window's layout at every size it can have, so it
+# needs a minimumWidth and minimumHeight. For other states than the one it opens in, add
+# states = "tests/<name>_states.qml" (docs/verification.md).
+qml_verify(
+    name = "verify",
     program = ":<name>",
 )
 ```
 
-Add `cc_deps = ["//demos/common:qml"]` to use the shared components (`import common`): `Theme`, a singleton (`Theme.mint`), and `Backdrop`, `Masthead`, `Card`, `StatCard`, `SectionLabel`, `PillButton`, `Segmented`, `ValueSlider`, `Sparkline`. The buttons and sliders take Tab focus and keys. Add Rattle crates with `deps`.
+Add `cc_deps = ["//demos/common:qml"]` to the app and `modules = {"common": "//demos/common:qml"}` to `qml_verify` to use the shared components (`import common`): `Theme`, a singleton (`Theme.mint`), and `Backdrop`, `Masthead`, `Card`, `StatCard`, `SectionLabel`, `PillButton`, `Segmented`, `ValueSlider`, `Sparkline`. The buttons and sliders take Tab focus and keys. Add Rattle crates with `deps`.
 
 **src/main.rt**: start from [apps/hello/src/main.rt](../../../apps/hello/src/main.rt). The shape:
 

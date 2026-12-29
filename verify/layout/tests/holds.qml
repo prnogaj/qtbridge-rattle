@@ -68,6 +68,7 @@ Window {
             spacing: 4
             Button { text: "One" }
             Button { text: "Two" }
+            TextField { text: "Three" }
         }
         Grid {
             columns: 4
