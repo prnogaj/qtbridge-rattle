@@ -1,9 +1,10 @@
 //! A viewer for the verified ray tracer from Rattle's examples (qml/Main.qml).
 //!
-//! `render` returns at once. A worker thread renders the scene in passes of growing size, each by
-//! running render/, a program of its own. It sends each pass over a channel and wakes this program,
-//! which publishes it as the picture "render" and tells QML. A newer `render`, or `cancel`, drops the
-//! channel, so the older worker stops after its current pass. The last pass emits `finished`.
+//! `render` returns at once. A worker thread renders the scene in passes of growing size, by
+//! running render/, a program of its own, and reading each pass from it. It sends the pass over a
+//! channel and wakes this program, which publishes it as the picture "render" and tells QML. A newer
+//! `render`, or `cancel`, drops the channel, so the older worker ends render/ after its current pass.
+//! The last pass emits `finished`.
 //!
 //! Both programs have a verdict. They are two because the renderer's kernel is an `asm fn`, which a
 //! verdict refuses beside foreign code such as Qt.
@@ -13,7 +14,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use served::{Event, Waker};
+use served::{Event, Program, Waker};
 
 /// Each pass doubles the last one's size, and the last is the size asked for.
 const PASSES: i32 = 4;
@@ -183,12 +184,28 @@ impl Tracer {
     }
 }
 
-/// Runs render/, which writes how long it took and the pixels, or else why there are none.
-fn picture(job: &Job, width: u16, height: u16) -> Result<(f64, Vec<u8>), String> {
-    let renderer = if job.renderer.as_str() == "plain" { "plain" } else { "fast" };
-    let (w, h) = (width.to_string(), height.to_string());
+/// The size of a pass.
+fn size(job: &Job, pass: i32) -> (u16, u16) {
+    let scale = 1i32 << (PASSES - pass);
+    ((job.width / scale).max(16) as u16, (job.height / scale).max(9) as u16)
+}
+
+/// Starts render/ on every pass.
+fn start(job: &Job) -> Option<Program> {
+    let mut words = vec![String::from("render/render"), job.scene.clone(), job.renderer.clone()];
+    for pass in 1..=PASSES {
+        let (width, height) = size(job, pass);
+        words.push(width.to_string());
+        words.push(height.to_string());
+    }
+    let words: Vec<&str> = words.iter().map(|word| word.as_str()).collect();
+    Program::start(&words)
+}
+
+/// Reads a pass, which is how long it took and then the pixels, or else why there are none.
+fn read(render: &mut Program, width: u16, height: u16) -> Result<(f64, Vec<u8>), String> {
     let mut output = vec![0; SECONDS + width as usize * height as usize * 3];
-    let len = served::program_output(&["render/render", &job.scene, renderer, &w, &h], &mut output);
+    let len = render.read(&mut output);
     if len < output.len() {
         output.truncate(len);
         return Err(match String::from_utf8(output) {
@@ -204,13 +221,15 @@ fn picture(job: &Job, width: u16, height: u16) -> Result<(f64, Vec<u8>), String>
 
 /// Renders `job` in passes, on the worker's thread, until nothing hears it.
 fn work(job: Job, sender: Sender<News>, waker: Waker) {
+    let mut render = start(&job);
     let mut total = 0.0;
     for pass in 1..=PASSES {
-        let scale = 1i32 << (PASSES - pass);
-        let width = (job.width / scale).max(16) as u16;
-        let height = (job.height / scale).max(9) as u16;
-
-        let news = match picture(&job, width, height) {
+        let (width, height) = size(&job, pass);
+        let picture = match &mut render {
+            Some(render) => read(render, width, height),
+            None => Err(String::from("The renderer can't be run")),
+        };
+        let news = match picture {
             Ok((seconds, rgb)) => {
                 total += seconds;
                 News::Pass { pass, width, height, seconds: total, rgb }

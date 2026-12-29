@@ -37,7 +37,7 @@ It makes `NAME_qml`, the program's QML module, and builds the program unproved: 
 rattle_qt_proved_app(name = "tally")
 ```
 
-A Qt Quick program with a verdict, which C never calls: see [Programs with a verdict](proved-programs.md). It takes what `rattle_qt_app` does, and uses the `served` crate in place of `qt`. Its proofs are in `proofs/`. `axioms` lists other foreign functions whose contracts the verdict may assume, besides `served`'s, and `NAME.verdict.axioms` is the list of them all. `programs` lists programs that it runs with `served::program_output`, which are built with it. Then `NAME` is a link to `NAME_app`, whose verdict is `NAME_app.verdict`.
+A Qt Quick program with a verdict, which C never calls: see [Programs with a verdict](proved-programs.md). It takes what `rattle_qt_app` does, and uses the `served` crate in place of `qt`. Its proofs are in `proofs/`. `axioms` lists other foreign functions whose contracts the verdict may assume, besides `served`'s, and `NAME.verdict.axioms` is the list of them all. `programs` lists programs that it runs with `served::Program`, which are built with it. Then `NAME` is a link to `NAME_app`, whose verdict is `NAME_app.verdict`.
 
 ## qml_module
 

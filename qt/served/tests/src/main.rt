@@ -3,7 +3,7 @@
 
 use std::thread;
 
-use served::{Arg, Ask, Event, Object};
+use served::{Arg, Ask, Event, Object, Program};
 
 const NAME: u32 = 0;
 const RATIO: u32 = 1;
@@ -190,12 +190,19 @@ fn call(state: &mut State, event: &mut Event, method: u32)
             waker.wake();
             thread::spawn_detached(move || waker.wake());
         }
-        // What the program at argument 0 writes, given argument 1, or the first six bytes of it.
+        // What the program at argument 0 writes, given argument 1, in two reads of up to six bytes.
         RUN if event.wants_string() => {
             if let (Some(program), Some(word)) = (event.string(0), event.string(1)) {
-                let mut output = [0; 6];
-                let len = served::program_output(&[program.as_str(), word.as_str()], &mut output);
-                event.reply_string(output.get(..len).unwrap_or_default());
+                let mut text = String::from("none");
+                if let Some(mut echo) = Program::start(&[program.as_str(), word.as_str()]) {
+                    let mut output = [0; 6];
+                    let first = echo.read(&mut output);
+                    text = String::from_utf8_lossy(output.get(..first).unwrap_or_default()).into_owned();
+                    let second = echo.read(&mut output);
+                    text.push_str("|");
+                    text.push_str(&String::from_utf8_lossy(output.get(..second).unwrap_or_default()));
+                }
+                event.reply_string(text.as_bytes());
             }
         }
         PICTURE if event.wants_bool() => {

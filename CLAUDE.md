@@ -46,7 +46,7 @@ Rattle files are `.rt` and start with `#![dialect(Rust)]`. The dialect is close 
 
 ## Rules for changes
 
-- **The C ABI is one contract in four places.** A change to `rattlebridge.h` also changes `runtime.cpp`, the `unsafe extern "C"` block in `qt/src/lib.rt` (or `qt/served/src/lib.rt` for `rb_served_*`, `rb_event_*`, `rb_reply_*` and `rb_program_output`, whose contracts are axioms and have to be true of every call), and the docs; `bridge/tests/misuse.c` too if it calls what changed. Use the `/bridge-abi-change` skill.
+- **The C ABI is one contract in four places.** A change to `rattlebridge.h` also changes `runtime.cpp`, the `unsafe extern "C"` block in `qt/src/lib.rt` (or `qt/served/src/lib.rt` for `rb_served_*`, `rb_event_*`, `rb_reply_*` and `rb_program_*`, whose contracts are axioms and have to be true of every call), and the docs; `bridge/tests/misuse.c` too if it calls what changed. Use the `/bridge-abi-change` skill.
 - **The bridge never fails silently.** Misuse aborts through `fail()` with a message naming the rule, and `bridge/tests/misuse_test.sh` checks each message. A new rule gets a new case there and a row in `docs/troubleshooting.md`.
 - **QML never runs inside a callback.** Notifications are queued (`enqueue`). Anything that would run QML at once calls `requireOutsideCallback`. Anything that makes QObjects calls `requireGuiThread`.
 - **A program's QML check covers its whole QML API.** When the API changes, change `tests/<name>_check.qml` with it.

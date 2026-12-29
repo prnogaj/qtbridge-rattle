@@ -287,14 +287,21 @@ bool rb_served_next(rb_event *event);
  * show. The event tells QML of it, as others do. An object that doesn't exist gives a warning. */
 void rb_served_wake(uint32_t object);
 
-/* Runs another program and waits for it to end. `command` is its path and its arguments, with a zero
- * byte between them, and a path that doesn't start with '/' is relative to this program's folder.
- * Fills `output` with what it writes to its standard output, up to output_len bytes, and returns how
- * many it wrote there. If it can't be run, this warns and returns 0. It ends with this program.
- * May be called from any thread, and is best called from a worker, since QML waits for no one. It is
- * how a program with a verdict uses another whose verdict can't be joined to it: one with an `asm fn`,
- * which a verdict refuses beside foreign code. */
-size_t rb_program_output(const uint8_t *command, size_t command_len, uint8_t *output, size_t output_len);
+/* Starts another program, and returns a number for it, or 0 with a warning if it can't be run.
+ * `command` is its path and its arguments, with a zero byte between them, and a path that doesn't
+ * start with '/' is relative to this program's folder. It is killed when the thread that started it
+ * ends, so read it from that thread, best a worker, since QML waits while a read does.
+ *
+ * This is how a program with a verdict uses another whose verdict can't be joined to it: one with an
+ * `asm fn`, which a verdict refuses beside foreign code. */
+uint32_t rb_program_start(const uint8_t *command, size_t command_len);
+
+/* Waits until the program has written output_len bytes to its standard output, or closed it, and
+ * returns how many went to `output`. It is 0 for a number that isn't a running program's. */
+size_t rb_program_read(uint32_t program, uint8_t *output, size_t output_len);
+
+/* Ends the program, if it still runs, and frees its number. */
+void rb_program_end(uint32_t program);
 
 /* The exit status, once rb_served_next has returned false. It is 1 if the QML didn't load. */
 uint8_t rb_served_status(void);

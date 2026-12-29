@@ -1,9 +1,10 @@
-//! Renders one picture for the viewer, which runs this once for each pass:
+//! Renders a scene for the viewer, at each of these sizes in turn:
 //!
-//!     render SCENE plain|fast WIDTH HEIGHT
+//!     render SCENE plain|fast WIDTH HEIGHT [WIDTH HEIGHT]..
 //!
-//! It writes how many seconds the renderer took, as a little-endian double, and then the pixels, of
-//! 3 bytes each. If there is no such picture, it writes why.
+//! For each it writes how many seconds the renderer took, as a little-endian double, and then the
+//! pixels, of 3 bytes each. If there is no such picture, it writes why. The scene is built and
+//! checked once: a size changes nothing else of it.
 //!
 //! It is a program of its own because its verdict and the viewer's can't be one. The fast kernel is
 //! an `asm fn`, which Rattle refuses beside foreign code such as Qt. This one has no foreign code,
@@ -14,31 +15,47 @@
 use std::io::Write;
 use std::time::Instant;
 
-fn picture() -> Result<Vec<u8>, String> {
-    let word = |at| std::env::args().nth(at).ok_or(String::from("usage: render SCENE plain|fast WIDTH HEIGHT"));
-    let number = |at| word(at)?.parse::<u16>().map_err(|_| String::from("The size is no number"));
-    let name = word(1)?;
-    let renderer = word(2)?;
-    let scene = scenes::named(&name, number(3)?, number(4)?).ok_or(format!("No scene is called {}", name))?;
+const USAGE: &str = "usage: render SCENE plain|fast WIDTH HEIGHT [WIDTH HEIGHT]..";
+
+fn render() -> Result<(), String> {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.len() < 4 || words.len() % 2 != 0 {
+        return Err(String::from(USAGE));
+    }
+    let mut sizes = Vec::new();
+    for word in &words[2..] {
+        sizes.push(word.parse::<u16>().map_err(|_| String::from("The size is no number"))?);
+    }
+    let mut scene =
+        scenes::named(&words[0], sizes[0], sizes[1]).ok_or(format!("No scene is called {}", words[0]))?;
     if ordinary::check(&scene).is_err() {
         return Err(String::from("The scene is refused"));
     }
 
-    let start = Instant::now();
-    let pixels = if renderer.as_str() == "plain" { plain::render(&scene) } else { fast::render(&scene) };
-    let seconds = start.elapsed().as_secs_f64();
+    for size in sizes.chunks(2) {
+        scene.width = size[0];
+        scene.height = size[1];
+        let start = Instant::now();
+        let pixels = if words[1].as_str() == "plain" { plain::render(&scene) } else { fast::render(&scene) };
+        let seconds = start.elapsed().as_secs_f64();
 
-    let mut bytes = seconds.to_le_bytes().to_vec();
-    for pixel in pixels {
-        bytes.extend_from_slice(&[pixel.red, pixel.green, pixel.blue]);
+        let mut bytes = seconds.to_le_bytes().to_vec();
+        for pixel in pixels {
+            bytes.extend_from_slice(&[pixel.red, pixel.green, pixel.blue]);
+        }
+        write(&bytes);
     }
-    Ok(bytes)
+    Ok(())
+}
+
+fn write(bytes: &[u8]) {
+    let mut out = std::io::stdout();
+    out.write_all(bytes).unwrap();
+    out.flush().unwrap();
 }
 
 fn main() {
-    let bytes = match picture() {
-        Ok(bytes) => bytes,
-        Err(why) => why.into_bytes(),
-    };
-    std::io::stdout().write_all(&bytes).unwrap();
+    if let Err(why) = render() {
+        write(why.as_bytes());
+    }
 }

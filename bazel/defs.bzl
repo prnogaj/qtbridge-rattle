@@ -86,7 +86,7 @@ def rattle_qt_proved_app(name, uri = None, qml = None, deps = [], cc_deps = [], 
       deps: the Rattle crates it uses, besides std and served.
       cc_deps: the C and C++ libraries it calls, besides the bridge.
       axioms: paths of other foreign functions whose contracts the verdict may assume.
-      programs: programs that it runs with `served::program_output`, which are built with it. The path
+      programs: programs that it runs with `served::Program`, which are built with it. The path
         of one from this package, such as "render/render", is the path to run it by. With these, NAME
         is a link to NAME_app, and so the verdict is NAME_app.verdict.
       foreign_stack: bytes of stack for what Qt does on the program's own stack, as it is set up.

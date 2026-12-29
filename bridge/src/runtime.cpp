@@ -57,6 +57,7 @@
 #include <vector>
 
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -1749,6 +1750,30 @@ rb_args &pushed()
     return *s.pushed;
 }
 
+// The programs that rb_program_start started, by number.
+struct RunningProgram {
+    pid_t pid = -1;
+    int output = -1;
+};
+
+struct Programs {
+    std::mutex mutex;
+    QHash<uint32_t, RunningProgram> running;
+    uint32_t last = 0;
+};
+
+Programs &programs()
+{
+    static auto *const instance = new Programs;
+    return *instance;
+}
+
+void reap(pid_t child)
+{
+    while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+    }
+}
+
 rb_ret *requireWants(rb_event *event, uint32_t type, const char *what)
 {
     Serving &s = serving();
@@ -1849,13 +1874,12 @@ void rb_served_wake(uint32_t object)
     QMetaObject::invokeMethod(app, wake, Qt::QueuedConnection);
 }
 
-// A verdict assumes nothing of what the program writes, but that this returns no more than fits.
-size_t rb_program_output(const uint8_t *command, size_t command_len, uint8_t *output, size_t output_len)
+uint32_t rb_program_start(const uint8_t *command, size_t command_len)
 {
     QList<QByteArray> words = bytes(command, command_len).split('\0');
     const auto refuse = [&words](const char *why) {
         qWarning("rattlebridge: can't run %s: %s", words[0].constData(), why);
-        return size_t(0);
+        return uint32_t(0);
     };
     if (words[0].isEmpty())
         return refuse("it has no path");
@@ -1868,41 +1892,82 @@ size_t rb_program_output(const uint8_t *command, size_t command_len, uint8_t *ou
         argv.push_back(word.data());
     argv.push_back(nullptr);
 
-    int ends[2];
-    if (pipe2(ends, O_CLOEXEC) != 0)
+    // The second pipe carries the error of an exec that fails, and closes with one that works.
+    int out[2], failure[2];
+    if (pipe2(out, O_CLOEXEC) != 0)
         return refuse(strerror(errno));
+    if (pipe2(failure, O_CLOEXEC) != 0) {
+        const int error = errno;
+        close(out[0]);
+        close(out[1]);
+        return refuse(strerror(error));
+    }
     const pid_t parent = getpid();
     const pid_t child = fork();
     if (child == 0) {
         // Other threads may have held locks as it forked, so only system calls until the exec.
         prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (getppid() != parent || dup2(ends[1], STDOUT_FILENO) < 0)
-            _exit(127);
-        execv(argv[0], argv.data());
-        _exit(127);
+        if (getppid() == parent && dup2(out[1], STDOUT_FILENO) >= 0)
+            execv(argv[0], argv.data());
+        const int error = errno;
+        const ssize_t told = write(failure[1], &error, sizeof error);
+        _exit(told == sizeof error ? 127 : 126);
     }
-    const int forkError = errno;
-    close(ends[1]);
-    if (child < 0) {
-        close(ends[0]);
-        return refuse(strerror(forkError));
+    int error = child < 0 ? errno : 0;
+    close(out[1]);
+    close(failure[1]);
+    if (child > 0) {
+        ssize_t n;
+        while ((n = read(failure[0], &error, sizeof error)) < 0 && errno == EINTR) {
+        }
+        if (n != sizeof error)
+            error = 0;
+    }
+    close(failure[0]);
+    if (error != 0) {
+        close(out[0]);
+        if (child > 0)
+            reap(child);
+        return refuse(strerror(error));
+    }
+    Programs &all = programs();
+    const std::lock_guard<std::mutex> lock(all.mutex);
+    all.running.insert(++all.last, {child, out[0]});
+    return all.last;
+}
+
+size_t rb_program_read(uint32_t program, uint8_t *output, size_t output_len)
+{
+    int from = -1;
+    {
+        Programs &all = programs();
+        const std::lock_guard<std::mutex> lock(all.mutex);
+        from = all.running.value(program).output;
     }
     size_t got = 0;
-    while (got < output_len) {
-        const ssize_t n = read(ends[0], output + got, output_len - got);
+    while (from >= 0 && got < output_len) {
+        const ssize_t n = read(from, output + got, output_len - got);
         if (n > 0)
             got += size_t(n);
         else if (n == 0 || errno != EINTR)
             break;
     }
-    // What it still writes has nowhere to go, so it gets SIGPIPE.
-    close(ends[0]);
-    int status = 0;
-    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
-    }
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 127 && got == 0)
-        return refuse("it can't be executed");
     return got;
+}
+
+void rb_program_end(uint32_t program)
+{
+    RunningProgram ended;
+    {
+        Programs &all = programs();
+        const std::lock_guard<std::mutex> lock(all.mutex);
+        ended = all.running.take(program);
+    }
+    if (ended.pid <= 0)
+        return;
+    close(ended.output);
+    kill(ended.pid, SIGKILL);
+    reap(ended.pid);
 }
 
 void rb_served_start(const uint8_t *url, size_t url_len)

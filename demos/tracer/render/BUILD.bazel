@@ -1,4 +1,4 @@
-"""render: draws one picture for the viewer. Its verdict has no foreign code."""
+"""render: draws a scene for the viewer, at each size in turn. Its verdict has no foreign code."""
 
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 

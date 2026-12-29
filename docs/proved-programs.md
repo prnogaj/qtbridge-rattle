@@ -55,7 +55,7 @@ A worker thread can't have an `Event`. It gets `event.waker()`, sends its result
 
 `served::publish(b"render", width, height, &rgb)` publishes a picture, which QML shows from `image://rattle/render`.
 
-Rattle refuses an `asm fn` in a verdict with foreign code, so a crate with a kernel in assembly, as the ray tracer's fast one is, can't be in a program with Qt. Put it in a program of its own, and run that with `served::program_output(&["render/render", "room"], &mut bytes)`, on a worker thread. `programs = [..]` in the rule builds it too. Each of the two has a verdict, and that of the other program needs no axioms of the bridge. Nothing proves that the two agree on what they pass, so check what comes back.
+Rattle refuses an `asm fn` in a verdict with foreign code, so a crate with a kernel in assembly, as the ray tracer's fast one is, can't be in a program with Qt. Put it in a program of its own, and start that on a worker thread with `served::Program::start(&["render/render", "room"])`. Its `read(&mut bytes)` waits for the next bytes that the program writes, and dropping it ends the program. `programs = [..]` in the rule builds it too. Each of the two has a verdict, and that of the other program needs no axioms of the bridge. Nothing proves that the two agree on what they pass, so check what comes back.
 
 ## Events
 
