@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs qmllint over the repo's QML, in WSL. Fails if it warns.
-#   scripts/lint_qml.sh               every .qml file of the repo, new ones too, but verify/tests'
+#   scripts/lint_qml.sh               every .qml file of the repo, new ones too, but Verify's tests
 #                                     (they break the checks on purpose)
 #   scripts/lint_qml.sh FILE.qml ...  only these
 #
@@ -56,7 +56,7 @@ done < <(git ls-files --cached --others --exclude-standard '*BUILD.bazel' | xarg
 if [ $# -gt 0 ]; then
   files=("$@")
 else
-  mapfile -t files < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*')
+  mapfile -t files < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*' ':!verify/layout/*')
 fi
 # The common module's own files are linted from the import folder, where the qmldir is.
 targets=()
@@ -68,7 +68,7 @@ for file in "${files[@]}"; do
 done
 
 # Every file's summary first, even to lint one: a file's loops may go through its components.
-mapfile -t all < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*' ':!demos/common/qml/*')
+mapfile -t all < <(git ls-files --cached --others --exclude-standard '*.qml' ':!verify/tests/*' ':!verify/layout/*' ':!demos/common/qml/*')
 bash verify/summarize.sh "$tmp/summaries" "$qmllint" -P "$plugins" -I "$tmp" \
   "$tmp"/common/*.qml "${all[@]}" "${targets[@]}"
 export VERIFY_SUMMARIES="$tmp/summaries"

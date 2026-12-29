@@ -1,6 +1,6 @@
 """hello: the smallest bridge program. bazel run //apps/hello"""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/hello/.
 rattle_qt_app(name = "hello")
@@ -9,5 +9,12 @@ qml_test(
     name = "hello_test",
     size = "small",
     check = "tests/hello_check.qml",
+    program = ":hello",
+)
+
+# The window's layout, proved for every size it can have.
+qml_layout_test(
+    name = "layout_test",
+    size = "small",
     program = ":hello",
 )

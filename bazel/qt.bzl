@@ -5,6 +5,7 @@ QT6_DIR=~/Qt/6.12.1/gcc_64, and else from PATH, which finds a distribution's Qt.
 
     @qt6//:qt          headers and libraries of the modules below
     @qt6//:qt_private  also QtCore's private headers, which the bridge's runtime uses
+    @qt6//:qt_layouts_private  also the private headers of QtQuick and its layouts (//verify/layout)
     @qt6//:rcc         the resource compiler
     @qt6//:qml_compiler  QtQmlCompiler, for qmllint plugins (//verify)
     @qt6//:moc, @qt6//:qmllint, @qt6//:qml, @qt6//:qmltestrunner  the meta-object compiler, the
@@ -80,6 +81,14 @@ cc_library(
 )
 
 cc_library(
+    name = "qt_layouts_private",
+    hdrs = glob(["include/QtQuickLayouts/**"], allow_empty = True),
+    includes = {layouts_private},
+    linkopts = {layouts_linkopts},
+    deps = [":qt_private"],
+)
+
+cc_library(
     name = "qml_compiler",
     hdrs = glob(["include/QtQmlCompiler/**"], allow_empty = True),
     includes = ["include/QtQmlCompiler"],
@@ -93,6 +102,12 @@ cc_library(
         includes = ["include"] + ["include/Qt" + module for module in _INCLUDE_MODULES],
         linkopts = linkopts,
         private = ["include/QtCore/" + version, "include/QtCore/%s/QtCore" % version],
+        layouts_private = [
+            path
+            for module in ["Gui", "Qml", "Quick", "QuickLayouts"]
+            for path in ["include/Qt" + module, "include/Qt%s/%s" % (module, version), "include/Qt%s/%s/Qt%s" % (module, version, module)]
+        ],
+        layouts_linkopts = paths + ["-lQt6QuickLayouts"],
         compiler_linkopts = paths + ["-lQt6QmlCompiler"],
     ))
     rctx.file("version.bzl", "QT_VERSION = %r\n" % version)

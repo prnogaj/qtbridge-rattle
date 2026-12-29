@@ -3,7 +3,7 @@
 Rattle builds with Bazel, so the bridge does too. The rules are in [bazel/defs.bzl](../bazel/defs.bzl):
 
 ```python
-load("//bazel:defs.bzl", "qml_module", "qml_test", "rattle_qt_app", "rattle_qt_proved_app")
+load("//bazel:defs.bzl", "qml_layout_test", "qml_module", "qml_test", "rattle_qt_app", "rattle_qt_proved_app")
 ```
 
 ## rattle_qt_app
@@ -73,6 +73,18 @@ qml_test(
 
 An `sh_test` that runs `program` offscreen with `check` in place of its own QML (`RB_LOAD_QML`). The check passes with `Qt.exit(0)` and fails with any other status. `scripts/check_with_rustc.sh` runs the same checks on the programs as rustc builds them.
 
+## qml_layout_test
+
+```python
+qml_layout_test(
+    name = "layout_test",
+    size = "small",
+    program = ":life",
+)
+```
+
+Proves that the program's window holds its layout at every size it can have: [Layout](verification.md#layout). `uri` is the program's, if it has one that isn't its package's last folder. The first such test fetches Z3, about 30 MB, from its release on GitHub ([bazel/z3.bzl](../bazel/z3.bzl)).
+
 ## How Qt is found
 
 [bazel/qt.bzl](../bazel/qt.bzl) is a module extension that makes the `@qt6` repository from an installed Qt:
@@ -80,7 +92,7 @@ An `sh_test` that runs `program` offscreen with `check` in place of its own QML 
 - `QT6_DIR`, the Qt installation, as `~/Qt/6.12.1/gcc_64`. `scripts/setup_bazel.sh` writes it into `user.bazelrc` as `--repo_env=QT6_DIR=...`.
 - With no `QT6_DIR`, the `qtpaths6` or `qtpaths` on `PATH`: the system's Qt.
 
-`@qt6//:qt` gives the headers and links Core, Gui, Network, OpenGL, Qml, QmlModels and Quick, with an rpath to a Qt that isn't the system's. `@qt6//:qt_private` adds the private headers that the bridge's runtime needs, and `@qt6//:rcc` is the resource compiler. `@qt6//:moc`, `@qt6//:qmllint`, `@qt6//:qml` and `@qt6//:qmltestrunner` are those tools, and `@qt6//:qml_compiler` adds QtQmlCompiler, which [verify/](../verify)'s qmllint plugin builds on.
+`@qt6//:qt` gives the headers and links Core, Gui, Network, OpenGL, Qml, QmlModels and Quick, with an rpath to a Qt that isn't the system's. `@qt6//:qt_private` adds the private headers that the bridge's runtime needs, and `@qt6//:rcc` is the resource compiler. `@qt6//:moc`, `@qt6//:qmllint`, `@qt6//:qml` and `@qt6//:qmltestrunner` are those tools, and `@qt6//:qml_compiler` adds QtQmlCompiler, which [verify/](../verify)'s qmllint plugin builds on. `@qt6//:qt_layouts_private` adds the private headers of QtQuick and its layouts, for [verify/layout](../verify/layout).
 
 To change Qt, run `scripts/setup_bazel.sh` again, as `QT6_DIR=~/Qt/6.13.0/gcc_64 scripts/setup_bazel.sh`.
 

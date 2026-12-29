@@ -1,6 +1,6 @@
 """Conway's Game of Life, with a verdict. bazel run //demos/life"""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_proved_app")
+load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_proved_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/life/. The rules are in rules/.
 rattle_qt_proved_app(
@@ -20,5 +20,12 @@ qml_test(
     name = "board_test",
     size = "small",
     check = "tests/board_check.qml",
+    program = ":life",
+)
+
+# The window's layout, proved for every size it can have.
+qml_layout_test(
+    name = "layout_test",
+    size = "small",
     program = ":life",
 )

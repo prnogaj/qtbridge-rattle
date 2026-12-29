@@ -24,6 +24,35 @@ def qml_test(name, program, check, **kwargs):
         **kwargs
     )
 
+def qml_layout_test(name, program, uri = None, **kwargs):
+    """Proves that a program's window holds its layout at every size it can have.
+
+    From the window's minimum size to its maximum (or 3840 x 2160), no item sticks out of its
+    parent, no text or control is smaller than what is in it, and no siblings partly overlap.
+    docs/verification.md says what that covers.
+
+    Args:
+      name: the test.
+      program: the program, a rattle_qt_app or a rattle_qt_proved_app.
+      uri: its QML module's URI, as the program has it.
+      **kwargs: for sh_test, such as size or tags.
+    """
+    uri = uri or native.package_name().split("/")[-1]
+    sh_test(
+        name = name,
+        srcs = [Label("//verify/layout:check.py")],
+        args = _LAYOUT_ARGS + ["--source=qrc:/qt/qml/%s/Main.qml" % uri.replace(".", "/"), "$(rootpath %s)" % program],
+        data = _LAYOUT_DATA + [program],
+        **kwargs
+    )
+
+_LAYOUT_DATA = [Label("//verify/layout:Dump.qml"), Label("//verify/layout:plugin"), Label("@z3//:bin/z3")]
+_LAYOUT_ARGS = [
+    "--z3=$(rootpath %s)" % _LAYOUT_DATA[2],
+    "--dump=$(rootpath %s)" % _LAYOUT_DATA[0],
+    "--plugin=$(rootpath %s)" % _LAYOUT_DATA[1],
+]
+
 # Bytes of stack for Qt, which runs under Rattle's main: the event loop, the QML engine, and the
 # scene graph's renderer when it renders on the main thread. They come out of `ulimit -s`.
 QT_FOREIGN_STACK = 4 * 1024 * 1024

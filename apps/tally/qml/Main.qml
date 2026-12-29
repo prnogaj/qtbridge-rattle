@@ -7,6 +7,8 @@ import tally
 ApplicationWindow {
     width: 420
     height: 240
+    minimumWidth: 320
+    minimumHeight: 180
     visible: true
     title: "Tally"
 

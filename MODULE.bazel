@@ -10,6 +10,10 @@ bazel_dep(name = "rattle")
 qt = use_extension("//bazel:qt.bzl", "qt")
 use_repo(qt, "qt6")
 
+# Z3, which proves layouts. Only qml_layout_test fetches it.
+z3 = use_extension("//bazel:z3.bzl", "z3")
+use_repo(z3, "z3")
+
 # A link to your checkout of Rattle's `rattle/` folder, made by scripts/setup_bazel.sh.
 local_path_override(
     module_name = "rattle",

@@ -22,7 +22,7 @@ apps/<name>/
 ```python
 """<name>: <one line on what it shows>. bazel run //apps/<name>"""
 
-load("//bazel:defs.bzl", "qml_test", "rattle_qt_app")
+load("//bazel:defs.bzl", "qml_layout_test", "qml_test", "rattle_qt_app")
 
 # src/main.rt, with qml/ built in as qrc:/qt/qml/<name>/.
 rattle_qt_app(name = "<name>")
@@ -31,6 +31,13 @@ qml_test(
     name = "<name>_test",
     size = "small",
     check = "tests/<name>_check.qml",
+    program = ":<name>",
+)
+
+# The window's layout, proved for every size it can have. It needs a minimumWidth and minimumHeight.
+qml_layout_test(
+    name = "layout_test",
+    size = "small",
     program = ":<name>",
 )
 ```

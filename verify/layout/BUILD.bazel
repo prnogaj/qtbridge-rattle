@@ -1,0 +1,84 @@
+"""Layout checks: proofs, by Z3, about a program's window at every size it can have.
+
+    bazel test //demos/life:layout_test    one program's, made with qml_layout_test (bazel/defs.bzl)
+    bazel test //verify/layout:cases_test  the checker, against the windows in tests/
+"""
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files([
+    "check.py",
+    "Dump.qml",
+])
+
+genrule(
+    name = "moc",
+    srcs = ["dump.cpp"],
+    outs = ["dump_moc.h"],
+    cmd = "$(location @qt6//:moc) $(location dump.cpp) -o $@",
+    tools = ["@qt6//:moc"],
+)
+
+cc_binary(
+    name = "libverifylayoutplugin.so",
+    srcs = [
+        "dump.cpp",
+        "dump_moc.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-fPIC",
+        "-DQT_NO_DEBUG",
+    ],
+    linkshared = True,
+    deps = ["@qt6//:qt_layouts_private"],
+)
+
+# The plugin's QML module, VerifyLayout, in an import folder.
+genrule(
+    name = "module",
+    srcs = [
+        "plugin.qmldir",
+        ":libverifylayoutplugin.so",
+    ],
+    outs = [
+        "imports/VerifyLayout/qmldir",
+        "imports/VerifyLayout/libverifylayoutplugin.so",
+    ],
+    cmd = " && ".join([
+        "cp $(location plugin.qmldir) $(RULEDIR)/imports/VerifyLayout/qmldir",
+        "cp $(location :libverifylayoutplugin.so) $(RULEDIR)/imports/VerifyLayout/",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+# The plugin in that folder, with the qmldir beside it.
+filegroup(
+    name = "plugin",
+    srcs = ["imports/VerifyLayout/libverifylayoutplugin.so"],
+    data = ["imports/VerifyLayout/qmldir"],
+    visibility = ["//visibility:public"],
+)
+
+sh_test(
+    name = "cases_test",
+    size = "medium",
+    srcs = ["tests/cases_test.py"],
+    args = [
+        "$(rootpath check.py)",
+        "$(rootpath tests/holds.qml)",
+        "--qml",
+        "--z3=$(rootpath @z3//:bin/z3)",
+        "--plugin=$(rootpath :plugin)",
+        "--dump=$(rootpath Dump.qml)",
+        "$(rootpath @qt6//:qml)",
+    ],
+    data = [
+        "Dump.qml",
+        "check.py",
+        ":plugin",
+        "@qt6//:qml",
+        "@z3//:bin/z3",
+    ] + glob(["tests/*.qml"]),
+)

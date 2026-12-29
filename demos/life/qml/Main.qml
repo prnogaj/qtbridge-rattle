@@ -29,9 +29,9 @@ Window {
     }
 
     width: 1400
-    height: 900
+    height: 920
     minimumWidth: 1100
-    minimumHeight: 820
+    minimumHeight: 920
     visible: true
     title: "Game of Life · Rattle × Qt Quick"
     color: Theme.background

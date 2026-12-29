@@ -1,9 +1,10 @@
 # Verifying QML
 
-A program's QML is checked before it runs, in two layers:
+A program's QML is checked in three layers, the first two before it runs:
 
 1. **Types.** A program's backend objects are singletons of its QML module, and [scripts/qmltypes.py](../scripts/qmltypes.py) writes their types from the `qobject!` and `gadget!` declarations ([Singletons](qt-crate.md#singletons)). qmllint then checks each use of the backend, such as a misspelt property or a gadget's field.
 2. **Dependencies.** Verify, a qmllint plugin in [verify/](../verify), checks what the properties of a file depend on. It finds binding loops, and input that Tab can't reach or can't leave.
+3. **Layout.** `qml_layout_test` proves, with the solver Z3, that a program's window holds its layout at every size it can have ([Layout](#layout)).
 
 [scripts/lint_qml.sh](../scripts/lint_qml.sh) builds Verify with Bazel and runs qmllint with it over the repo's QML; any warning fails it. `bazel test //verify/...` checks the plugin against the files in [verify/tests](../verify/tests).
 
@@ -95,6 +96,47 @@ Two checks look at the keyboard. Their rules are what Qt does when Tab is presse
 - a ring of `KeyNavigation.tab` that leaves out something else that takes Tab.
 
 They look at the source only. They don't know what is visible or enabled, whether a key handler does what a click does, or whether a `Shortcut` makes up for a control that refuses focus. When it does, disable the warning on that line, with the reason.
+
+## Layout
+
+```python
+qml_layout_test(
+    name = "layout_test",
+    size = "small",
+    program = ":life",
+)
+```
+
+This test proves three things of what a window shows, for each of its sizes, from `minimumWidth` x `minimumHeight` to its maximum, or 3840 x 2160 if it has none:
+
+- no item sticks out of its parent;
+- no text or control in it is smaller than what is in it (a text that wraps or elides may be narrower);
+- no two siblings partly overlap. One may lie wholly on the other, as a label does on a card.
+
+A pixel either way is let through, since layouts round to whole pixels. A window with no minimum size fails, because it can be too small for anything. A failure gives a size at which Qt shows the fault, and the minimum size that would rule it out, if one would:
+
+```
+wrong: Main.qml:180 ColumnLayout sticks out of Main.qml:120 RowLayout up or down at 1100x820; a minimum height of 914 would do
+```
+
+### How it works
+
+[verify/layout/dump.cpp](../verify/layout/dump.cpp) loads the window inside the program, offscreen, and writes down what gives each item its geometry: bindings as arithmetic, anchors, Layout hints, positioners, and the height of each wrapping text at each width. [verify/layout/check.py](../verify/layout/check.py) turns that into equations in the window's width and height, with the rules by which Qt Quick Layouts share out room, and has Z3 look for a size with a fault. If none exists, that is the proof.
+
+The equations are this repo's account of Qt, so the test checks them too, and fails if they are wrong:
+
+- Qt's own geometry at the corners and the middle of the range has to satisfy them (`Qt differs from the equations`);
+- they need a solution at sizes all over the range, since without one they would prove anything;
+- a size that Z3 finds is tried in Qt. If the fault doesn't show there, the property is `not proved`, and `no equation for` lists what the checker couldn't read. Usually that is a size that a JS function works out: write it as a binding.
+
+### What it doesn't cover
+
+- **Other states.** The proof is about the window as it opens: its texts, its models, its fonts, and what is visible then. A longer text, or an item that shows later, isn't covered.
+- **What scrolls.** Items in a Flickable, a ListView among them, aren't looked at.
+- **Values that seem constant.** What the checker has no equation for, but is the same at the corners and the middle of the range, is taken to be so at every size.
+- `scale`, `rotation` and what a Canvas or a Shape draws.
+
+`bazel test //verify/layout:cases_test` runs the checker on the windows in [verify/layout/tests](../verify/layout/tests). Each `// expect:` line there is how a line of the report starts. A new kind of item, or a new rule of Qt's, gets its equations in `check.py` and a place in `holds.qml`.
 
 ## Using it elsewhere
 

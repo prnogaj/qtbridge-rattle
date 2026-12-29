@@ -33,6 +33,7 @@ Is Rattle's compiler there? `test -x third_party/rattle/build/rattle`. Without i
 - **`[Plugin.Verify.unreachable]`, `[Plugin.Verify.focus-trap]`**: Tab can't reach, or can't leave, something that takes input. Add `activeFocusOnTab: true` and the keys that do what a click does, as `demos/life/qml/Board.qml` has; for a TextArea, set `KeyNavigation.tab` and its priority.
 - **qt_test** runs the same files in Qt and prints what Qt reported against each file's `// qt:` lines. A new Qt may report other properties of the same loop: check that it is the same loop, then change the line.
 - **verify_test** prints `PASS`/`FAIL` per file of `verify/tests`, with the warnings it wanted and got, and all of qmllint's output.
+- **layout_test** prints `wrong:` for a fault that Qt shows at the size given (fix the QML, or raise the window's minimum size), `not proved:` for what the equations are too weak for (`no equation for` says why: write the size as a binding), and `Qt differs from the equations:` for a mistake in `verify/layout/check.py`.
 - **misuse_test** prints `PASS`/`FAIL` per rule. A FAIL with `the bridge let '<mode>' through` means a guard is missing in `runtime.cpp`.
 
 ## Looking at the UI
