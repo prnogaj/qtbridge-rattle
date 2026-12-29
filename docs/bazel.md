@@ -106,6 +106,7 @@ Proves that the program's window holds its layout at every size it can have: [La
 | `program` | The program. |
 | `uri` | Its module's URI, if it isn't the package's last folder. |
 | `states` | A QML file with [states](verification.md#states) to prove besides the one the window opens in. |
+| `cases` | The folder of [counterexamples that were kept](verification.md#keeping-a-counterexample). By default `tests/layout`, which need not exist. |
 | `folders` | Environment variables for the program, with the absolute paths of folders of the package, as `demos/tracer` has for its pictures. |
 | `data` | The files in them. |
 

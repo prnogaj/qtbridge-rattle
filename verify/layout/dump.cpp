@@ -20,6 +20,10 @@
 // in it, or that this can't read as arithmetic, is a value: Qt evaluates it at each size, and the
 // checker takes it for a constant only if it never changes.
 //
+// A LayoutCase is a counterexample that check.py found and kept: a window, a state and a size. With
+// $VERIFY_OUT it writes that one size's layout. Without, it shows the window so, with the items that
+// $VERIFY_MARKS numbers ("12 15") outlined.
+//
 // It uses Qt's private headers, so it is built for the Qt that it runs with.
 
 #include <QtCore/QCoreApplication>
@@ -128,8 +132,12 @@ class Dump {
 public:
     explicit Dump(QQuickWindow *window) : m_window(window) {}
 
+    QQuickItem *item(int index) const { return index >= 0 && index < int(m_items.size()) ? m_items[index].data() : nullptr; }
+
     // Only finds the items: enough for `sample`.
     void find() { add(m_window->contentItem(), -1); }
+
+    bool sameItems(const Dump &other) const { return m_items == other.m_items; }
 
     void items()
     {
@@ -145,7 +153,7 @@ public:
         QJsonArray geometry;
         for (int i = 0; i < int(m_items.size()); ++i) {
             QQuickItem *item = m_items[i];
-            if (!item) {
+            if (!item || item->window() != m_window) {
                 geometry.append(QJsonValue());
                 continue;
             }
@@ -761,10 +769,69 @@ class LayoutDump : public QObject {
 public:
     explicit LayoutDump(QObject *parent = nullptr) : QObject(parent)
     {
-        QTimer::singleShot(0, this, [this] { QCoreApplication::exit(run()); });
+        QTimer::singleShot(0, this, [this] {
+            const int status = run();
+            if (status != kStays)
+                QCoreApplication::exit(status);
+        });
+    }
+
+protected:
+    // What to load, and how to look at it.
+    struct Task {
+        QUrl source;
+        QUrl states;
+        QString state;
+        QList<QSize> sizes;
+        bool bounded = false; // the sizes are brought into the window's range
+    };
+
+    virtual Task task() const
+    {
+        Task task;
+        task.source = QUrl(qEnvironmentVariable("VERIFY_SOURCE"));
+        const QString file = qEnvironmentVariable("VERIFY_STATES");
+        if (!file.isEmpty())
+            task.states = QUrl::fromLocalFile(file);
+        task.state = qEnvironmentVariable("VERIFY_STATE");
+        for (const QString &text : qEnvironmentVariable("VERIFY_SIZES").split(' ', Qt::SkipEmptyParts)) {
+            const QStringList sides = text.split('x');
+            task.sizes.append(QSize(sides.value(0).toInt(), sides.value(1).toInt()));
+        }
+        return task;
     }
 
 private:
+    static constexpr int kStays = -1;
+
+    // Draws a line around items, and keeps it there.
+    bool mark(const Dump &dump, QQuickWindow *window)
+    {
+        QQmlComponent outline(qmlEngine(this));
+        outline.setData("import QtQuick; Rectangle { color: 'transparent'; border { color: 'red'; width: 2 } z: 1e6 }", QUrl());
+        for (const QString &index : qEnvironmentVariable("VERIFY_MARKS").split(' ', Qt::SkipEmptyParts)) {
+            const QPointer<QQuickItem> item = dump.item(index.toInt());
+            auto *line = qobject_cast<QQuickItem *>(outline.create());
+            if (!item || !line) {
+                qWarning("layout: can't outline the item %s", qPrintable(index));
+                delete line;
+                return false;
+            }
+            line->setParent(window);
+            line->setParentItem(window->contentItem());
+            const auto follow = [item, line] {
+                if (!item)
+                    return;
+                const QRectF place = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+                line->setPosition(place.topLeft());
+                line->setSize(place.size());
+            };
+            follow();
+            connect(window, &QQuickWindow::afterAnimating, line, follow);
+        }
+        return true;
+    }
+
     // Runs the event loop until the window has this size and nothing in it has moved for a while,
     // in which it drew some frames: animations go forward with those, however slowly they come.
     static bool settle(QQuickWindow *window, const QSize &size, Dump *dump)
@@ -781,13 +848,29 @@ private:
         while (total.elapsed() < 20000) {
             window->update();
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            const QByteArray now = dump ? QJsonDocument(dump->sample()).toJson(QJsonDocument::Compact) : QByteArray();
+            const QByteArray now = QJsonDocument(dump->sample()).toJson(QJsonDocument::Compact);
             if (now != before || window->size() != size) {
                 still.restart();
                 frames = 0;
             }
             before = now;
             if (still.elapsed() > 400 && frames > 3)
+                return true;
+        }
+        return false;
+    }
+
+    // The same at the window's present size, until its items are the same afterwards: a program may
+    // make them anew a while after it starts, as Life does when it fits its board to the window.
+    static bool settle(QQuickWindow *window)
+    {
+        for (int tries = 0; tries < 10; ++tries) {
+            Dump before(window), after(window);
+            before.find();
+            if (!settle(window, window->size(), &before))
+                return false;
+            after.find();
+            if (after.sameItems(before))
                 return true;
         }
         return false;
@@ -814,9 +897,7 @@ private:
             qWarning("layout: the state %s %s", qPrintable(name), failed ? "can't be set up" : "isn't ready after a minute");
             return false;
         }
-        Dump items(window);
-        items.find();
-        if (settle(window, window->size(), &items))
+        if (settle(window))
             return true;
         qWarning("layout: the window doesn't come to rest in the state %s", qPrintable(name));
         return false;
@@ -824,37 +905,41 @@ private:
 
     int run()
     {
-        QQmlComponent component(qmlEngine(this), QUrl(qEnvironmentVariable("VERIFY_SOURCE")));
-        std::unique_ptr<QObject> root(component.create());
-        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        const Task task = this->task();
+        QQmlComponent component(qmlEngine(this), task.source);
+        m_root.reset(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(m_root.get());
         if (!window) {
-            qWarning("layout: %s is no window: %s", qPrintable(qEnvironmentVariable("VERIFY_SOURCE")),
+            qWarning("layout: %s is no window: %s", qPrintable(task.source.toString()),
                      qPrintable(component.errorString()));
             return 2;
         }
-        settle(window, window->size(), nullptr);
+        if (!settle(window)) {
+            qWarning("layout: the window doesn't come to rest as it opens");
+            return 2;
+        }
         QStringList states;
-        std::unique_ptr<QObject> made;
-        const QString file = qEnvironmentVariable("VERIFY_STATES");
-        if (!file.isEmpty()) {
-            QQmlComponent source(qmlEngine(this), QUrl::fromLocalFile(file));
-            made.reset(source.create());
-            auto *all = qobject_cast<LayoutStates *>(made.get());
+        if (!task.states.isEmpty()) {
+            QQmlComponent source(qmlEngine(this), task.states);
+            m_states.reset(source.create());
+            auto *all = qobject_cast<LayoutStates *>(m_states.get());
             if (!all) {
-                qWarning("layout: %s is no LayoutStates: %s", qPrintable(file), qPrintable(source.errorString()));
+                qWarning("layout: %s is no LayoutStates: %s", qPrintable(task.states.toString()), qPrintable(source.errorString()));
                 return 2;
             }
             all->setWindow(window);
             states = all->names();
-            const QString state = qEnvironmentVariable("VERIFY_STATE");
-            if (!state.isEmpty() && !enter(*all, state, window))
+            if (!task.state.isEmpty() && !enter(*all, task.state, window))
                 return 2;
+        } else if (!task.state.isEmpty()) {
+            qWarning("layout: the state %s, but no file of states", qPrintable(task.state));
+            return 2;
         }
         const auto range = Dump::range(window);
-        QList<QSize> sizes;
-        for (const QString &text : qEnvironmentVariable("VERIFY_SIZES").split(' ', Qt::SkipEmptyParts)) {
-            const QStringList sides = text.split('x');
-            sizes.append(QSize(sides.value(0).toInt(), sides.value(1).toInt()));
+        QList<QSize> sizes = task.sizes;
+        if (task.bounded) {
+            for (QSize &size : sizes)
+                size = size.expandedTo(range.first).boundedTo(range.second);
         }
         if (sizes.isEmpty()) {
             const auto [least, most] = range;
@@ -871,6 +956,8 @@ private:
             }
             samples.append(dump.sample());
         }
+        if (qEnvironmentVariableIsEmpty("VERIFY_OUT"))
+            return mark(dump, window) ? kStays : 2;
         QFile out(qEnvironmentVariable("VERIFY_OUT"));
         if (!out.open(QIODevice::WriteOnly))
             return 2;
@@ -880,6 +967,38 @@ private:
         window->hide();
         return 0;
     }
+
+    std::unique_ptr<QObject> m_root;
+    std::unique_ptr<QObject> m_states;
+};
+
+// A size of a window, in one of its states, at which its layout was wrong.
+class LayoutCase : public LayoutDump {
+    Q_OBJECT
+    // The window's QML, and the file of its states. Relative to the case's own file.
+    Q_PROPERTY(QUrl source MEMBER m_source)
+    Q_PROPERTY(QUrl states MEMBER m_file)
+    // One of those, or empty for the window as it opens.
+    Q_PROPERTY(QString state MEMBER m_state)
+    // If the window can no longer have this size, the nearest that it can have is looked at.
+    Q_PROPERTY(int width MEMBER m_width)
+    Q_PROPERTY(int height MEMBER m_height)
+public:
+    using LayoutDump::LayoutDump;
+
+protected:
+    Task task() const override
+    {
+        const auto resolved = [this](const QUrl &url) { return url.isEmpty() ? url : qmlContext(this)->resolvedUrl(url); };
+        return {resolved(m_source), resolved(m_file), m_state, {QSize(m_width, m_height)}, true};
+    }
+
+private:
+    QUrl m_source;
+    QUrl m_file;
+    QString m_state;
+    int m_width = 0;
+    int m_height = 0;
 };
 
 class VerifyLayoutPlugin : public QQmlExtensionPlugin {
@@ -891,6 +1010,7 @@ public:
     {
         qmlRegisterType<LayoutDump>(uri, 1, 0, "LayoutDump");
         qmlRegisterType<LayoutStates>(uri, 1, 0, "LayoutStates");
+        qmlRegisterType<LayoutCase>(uri, 1, 0, "LayoutCase");
     }
 };
 

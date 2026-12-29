@@ -24,7 +24,7 @@ def qml_test(name, program, check, **kwargs):
         **kwargs
     )
 
-def qml_verify(name, program, uri = None, srcs = None, backend = None, modules = {}, states = None, folders = {}, data = [], lint_size = "small", layout_size = "small", **kwargs):
+def qml_verify(name, program, uri = None, srcs = None, backend = None, modules = {}, states = None, cases = "tests/layout", folders = {}, data = [], lint_size = "small", layout_size = "small", **kwargs):
     """Verifies a program's QML: `bazel test :NAME` runs all of it.
 
     It makes two tests, and the test_suite NAME of both:
@@ -41,6 +41,7 @@ def qml_verify(name, program, uri = None, srcs = None, backend = None, modules =
       backend: for qml_lint_test.
       modules: for qml_lint_test.
       states: for qml_layout_test.
+      cases: for qml_layout_test.
       folders: for qml_layout_test.
       data: for qml_layout_test.
       lint_size: NAME_lint's size.
@@ -59,6 +60,7 @@ def qml_verify(name, program, uri = None, srcs = None, backend = None, modules =
     qml_layout_test(
         name = name + "_layout",
         size = layout_size,
+        cases = cases,
         data = data,
         folders = folders,
         program = program,
@@ -116,7 +118,7 @@ _LINT = {
     "layout-types": Label("//verify/layout:plugins.qmltypes"),
 }
 
-def qml_layout_test(name, program, uri = None, states = None, folders = {}, data = [], **kwargs):
+def qml_layout_test(name, program, uri = None, states = None, cases = "tests/layout", folders = {}, data = [], **kwargs):
     """Proves that a program's window holds its layout at every size it can have.
 
     From the window's minimum size to its maximum (or 3840 x 2160), no item sticks out of its
@@ -129,6 +131,8 @@ def qml_layout_test(name, program, uri = None, states = None, folders = {}, data
       uri: its QML module's URI, as the program has it.
       states: a .qml file of this package whose root is a LayoutStates: each of its functions puts
         the window into a state to prove too, besides the one it opens in.
+      cases: a folder of this package for counterexamples, which the test tries again. It need not
+        exist: `bazel run :NAME -- --keep` puts what is wrong there.
       folders: environment variables for the program that name folders of this package, such as
         {"PICTURES": "tests/pictures"}. They get absolute paths. `data` has the files in them.
       data: files that the program needs.
@@ -142,8 +146,8 @@ def qml_layout_test(name, program, uri = None, states = None, folders = {}, data
         args = _LAYOUT_ARGS + [
             "--folder=%s=%s/%s" % (variable, native.package_name(), folder)
             for variable, folder in folders.items()
-        ] + ["--states=$(rootpath %s)" % file for file in files] + ["--source=qrc:/qt/qml/%s/Main.qml" % uri.replace(".", "/"), "$(rootpath %s)" % program],
-        data = _LAYOUT_DATA + [program] + files + data,
+        ] + ["--states=$(rootpath %s)" % file for file in files] + ["--cases=%s/%s" % (native.package_name(), cases), "--source=qrc:/qt/qml/%s/Main.qml" % uri.replace(".", "/"), "$(rootpath %s)" % program],
+        data = _LAYOUT_DATA + [program] + files + native.glob([cases + "/*.qml"], allow_empty = True) + data,
         **kwargs
     )
 

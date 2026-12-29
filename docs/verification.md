@@ -161,6 +161,39 @@ Each state gets a program of its own, so they don't affect one another. A state 
 
 A state fails if it can't be set up, isn't there after a minute, doesn't come to rest, or looks just as the window opens. Use `waitFor` for what the state is about, so that it can't pass by not showing it. A state has to keep still for a few seconds, while the checker looks at it at each size: set what a timer would take back, as `toast` does above.
 
+### Keeping a counterexample
+
+A size at which the window was wrong can be kept as a QML test. This runs the layout test and writes what it finds wrong into `tests/layout/` of the program's package:
+
+```bash
+bazel run //demos/life:verify_layout -- --keep
+```
+
+Each file is a state and a size, such as [opens_1100x820.qml](../demos/life/tests/layout/opens_1100x820.qml), and a fault that several states show is kept for the first of them:
+
+```qml
+import VerifyLayout
+
+// Kept by verify/layout/check.py. At this size this was wrong:
+//   Main.qml:128 Rectangle sticks out of Main.qml:120 RowLayout up or down
+//   Main.qml:180 ColumnLayout sticks out of Main.qml:120 RowLayout up or down
+LayoutCase {
+    source: "qrc:/qt/qml/life/Main.qml"
+    width: 1100
+    height: 820
+}
+```
+
+From then on `verify_layout` opens the window like that on each run, and fails if anything in it is wrong. That looks at Qt's own geometry only, without Z3 or the equations, so it holds even where those are mistaken. It checks every item, not just those in the comment, which only says why the file is there: their names and lines may change.
+
+If the window can't have that size any more, because its minimum was raised, the nearest size that it can have is tried, and the report says which. A case whose state was renamed or removed fails: change its `state`, or delete the file.
+
+To see one on the screen, with what is wrong outlined in red:
+
+```bash
+bazel run //demos/life:verify_layout -- --show opens_1100x820
+```
+
 ### How it works
 
 [verify/layout/dump.cpp](../verify/layout/dump.cpp) loads the window inside the program, offscreen, and writes down what gives each item its geometry: bindings as arithmetic, anchors, Layout hints, positioners, and the height of each wrapping text at each width. [verify/layout/check.py](../verify/layout/check.py) turns that into equations in the window's width and height, with the rules by which Qt Quick Layouts share out room, and has Z3 look for a size with a fault. If none exists, that is the proof.
@@ -179,7 +212,7 @@ The equations are this repo's account of Qt, so the test checks them too, and fa
 - **Values that seem constant.** What the checker has no equation for, but is the same at the corners and the middle of the range, is taken to be so at every size.
 - `scale`, `rotation` and what a Canvas or a Shape draws.
 
-`bazel test //verify/layout:cases_test` runs the checker on the windows in [verify/layout/tests](../verify/layout/tests). Each `// expect:` line there is how a line of the report starts, and `NAME_states.qml` has the states of `NAME.qml`. A new kind of item, or a new rule of Qt's, gets its equations in `check.py` and a place in `holds.qml`.
+`bazel test //verify/layout:cases_test` runs the checker on the windows in [verify/layout/tests](../verify/layout/tests). Each `// expect:` line there is how a line of the report starts, and `NAME_states.qml` has the states of `NAME.qml`. A new kind of item, or a new rule of Qt's, gets its equations in `check.py` and a place in `holds.qml`. `bazel test //verify/layout:keep_test` keeps the counterexamples of a small window and tries them again as it changes.
 
 ## Using it elsewhere
 

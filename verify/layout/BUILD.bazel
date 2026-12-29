@@ -2,6 +2,7 @@
 
     bazel test //demos/life:verify_layout  one program's, made with qml_verify (bazel/defs.bzl)
     bazel test //verify/layout:cases_test  the checker, against the windows in tests/
+    bazel test //verify/layout:keep_test   its counterexamples, kept and tried again
 """
 
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -82,4 +83,25 @@ sh_test(
         "@qt6//:qml",
         "@z3//:bin/z3",
     ] + glob(["tests/*.qml"]),
+)
+
+sh_test(
+    name = "keep_test",
+    size = "medium",
+    srcs = ["tests/keep_test.py"],
+    args = [
+        "$(rootpath check.py)",
+        "--qml",
+        "--z3=$(rootpath @z3//:bin/z3)",
+        "--plugin=$(rootpath :plugin)",
+        "--dump=$(rootpath Dump.qml)",
+        "$(rootpath @qt6//:qml)",
+    ],
+    data = [
+        "Dump.qml",
+        "check.py",
+        ":plugin",
+        "@qt6//:qml",
+        "@z3//:bin/z3",
+    ],
 )

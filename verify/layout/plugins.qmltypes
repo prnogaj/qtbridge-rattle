@@ -3,6 +3,17 @@ import QtQuick.tooling 1.2
 // What dump.cpp registers, for qmllint.
 Module {
     Component {
+        name: "LayoutCase"
+        prototype: "QObject"
+        exports: ["VerifyLayout/LayoutCase 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "source"; type: "QUrl" }
+        Property { name: "states"; type: "QUrl" }
+        Property { name: "state"; type: "QString" }
+        Property { name: "width"; type: "int" }
+        Property { name: "height"; type: "int" }
+    }
+    Component {
         name: "LayoutStates"
         prototype: "QObject"
         defaultProperty: "data"

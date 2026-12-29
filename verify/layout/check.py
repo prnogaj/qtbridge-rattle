@@ -23,6 +23,11 @@ Each of these fails the check, as a fault does.
 
 The proof is about the window as it opens: its texts, its models and what is visible then. --states
 names a QML file with other states of it, and each is proved like that too, in a program of its own.
+
+--cases names a folder of counterexamples that were kept: QML files whose root is a LayoutCase, a size
+and a state at which the window was wrong. Each is tried again in Qt, without Z3 or any equation, and
+nothing in the window may be wrong there now. With --keep, what is found wrong is kept there, and with
+--show CASE that case is shown on the screen, with what is wrong outlined.
 """
 
 import argparse
@@ -30,9 +35,11 @@ import concurrent.futures
 import json
 import math
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from decimal import Decimal
 
 TOLERANCE = 1.0  # px: layouts put items on whole pixels
@@ -149,9 +156,10 @@ class Model:
 
     def shown_at(self, index):
         """For each sample, whether the item can be seen."""
-        shown = self.seen(index, "visible")
+        shown = [bool(sample["items"][index]) and sample["items"][index]["visible"] for sample in self.samples]
         while index >= 0:
-            shown = [so and opacity > 0 for so, opacity in zip(shown, self.seen(index, "opacity"))]
+            shown = [so and bool(sample["items"][index]) and sample["items"][index]["opacity"] > 0
+                     for so, sample in zip(shown, self.samples)]
             index = self.items[index]["parent"]
         return shown
 
@@ -684,7 +692,8 @@ class Terms:
 
 class Numbers:
     def __init__(self, sample):
-        self.at = lambda index, name: float(sample["items"][index][name])
+        # Nothing is wrong with an item that isn't there: no comparison with a NaN is true.
+        self.at = lambda index, name: float(sample["items"][index][name]) if sample["items"][index] else math.nan
     less, both, either, plus = (staticmethod(lambda a, b: a < b), staticmethod(lambda *all_: all(all_)),
                                 staticmethod(lambda *any_: any(any_)), staticmethod(lambda *terms: sum(terms)))
 
@@ -743,7 +752,7 @@ def name(items, index):
 
 
 def faults(model):
-    """Each (what it says, the fault), about what can be seen. A comment in the QML can allow one."""
+    """Each (what it says, the items, the fault), about what can be seen. A comment in the QML can allow one."""
     items = model.items
     shown = [model.shown(index) and item["kind"] != "Repeater" for index, item in enumerate(items)]
     for index, item in enumerate(items):
@@ -754,18 +763,18 @@ def faults(model):
         inside = not items[item["parent"]]["clip"] and not may.startswith("stick out")
         for axis, way in (("x", "sideways"), ("y", "up or down")) if inside else ():
             yield "%s sticks out of %s %s" % (name(items, index), name(items, item["parent"]), way), \
-                sticks_out(index, item["parent"], axis)
+                (index, item["parent"]), sticks_out(index, item["parent"], axis)
         if item["kind"] in ("Text", "Control") and not may.startswith("be smaller"):
             wraps = item["kind"] == "Text" and (item.get("wrapMode") or item.get("elide", 3) != 3 or item.get("fontSizeMode"))
             if not wraps:
-                yield "%s is narrower than what is in it" % name(items, index), squeezed(index, "width")
-            yield "%s is lower than what is in it" % name(items, index), squeezed(index, "height")
+                yield "%s is narrower than what is in it" % name(items, index), (index,), squeezed(index, "width")
+            yield "%s is lower than what is in it" % name(items, index), (index,), squeezed(index, "height")
         behind = items[item["parent"]].get("background")  # which everything in a control may overlap
         siblings = [other for other in model.children[item["parent"]]
                     if other > index and shown[other] and behind not in (index, other)
                     and not may.startswith("overlap") and not items[other].get("may", "").startswith("overlap")]
         for other in siblings:
-            yield "%s and %s overlap" % (name(items, index), name(items, other)), overlap(index, other)
+            yield "%s and %s overlap" % (name(items, index), name(items, other)), (index, other), overlap(index, other)
 
 
 # ---- Z3 and Qt
@@ -799,20 +808,26 @@ class Solver:
         return tuple(int(self.ask("(eval %s)" % side)) for side in "WH")
 
 
-def run(options, sizes=(), state=None):
-    """The program's dump, with Qt's geometry at `sizes`."""
+def environment(options, qml):
+    """The program's command and its environment, with `qml` in place of its own QML."""
+    env = dict(os.environ, QML_IMPORT_PATH=os.path.dirname(os.path.dirname(os.path.abspath(options.plugin))))
+    for variable, _, path in (setting.partition("=") for setting in options.folder):
+        env[variable] = os.path.abspath(path)
+    program = [os.path.abspath(options.program)]
+    if options.qml:
+        program.append(os.path.abspath(qml))
+    else:
+        env["RB_LOAD_QML"] = os.path.abspath(qml)
+    return program, env
+
+
+def run(options, sizes=(), state=None, case=None):
+    """The program's dump, with Qt's geometry at `sizes`, or at the size and in the state of a case."""
     with tempfile.TemporaryDirectory() as folder:
         out = os.path.join(folder, "layout.json")
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QML_IMPORT_PATH=os.path.dirname(os.path.dirname(os.path.abspath(options.plugin))),
-                   VERIFY_SOURCE=options.source, VERIFY_SIZES=" ".join("%dx%d" % size for size in sizes), VERIFY_OUT=out,
+        program, env = environment(options, case or options.dump)
+        env.update(QT_QPA_PLATFORM="offscreen", VERIFY_SOURCE=options.source, VERIFY_SIZES=" ".join("%dx%d" % size for size in sizes), VERIFY_OUT=out,
                    VERIFY_STATES=os.path.abspath(options.states) if options.states else "", VERIFY_STATE=state or "")
-        for variable, _, path in (setting.partition("=") for setting in options.folder):
-            env[variable] = os.path.abspath(path)
-        program = [os.path.abspath(options.program)]
-        if options.qml:
-            program.append(os.path.abspath(options.dump))
-        else:
-            env["RB_LOAD_QML"] = os.path.abspath(options.dump)
         done = subprocess.run(program, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if done.returncode or not os.path.exists(out):
             raise Failure("%s ended with %d and no layout:\n%s" % (options.program, done.returncode, done.stdout))
@@ -828,7 +843,7 @@ def disagreements(model, solver, samples):
         solver.tell(["(push)", "(assert (= W %d))" % sample["width"], "(assert (= H %d))" % sample["height"]])
         names = {}
         for (index, prop), term in model.known.items():
-            if not model.shown(index) or not sample["items"][index]["visible"]:
+            if not model.shown(index) or not sample["items"][index] or not sample["items"][index]["visible"]:
                 continue
             seen = sample["items"][index][prop]
             what = "%s: %s is %g" % (name(model.items, index), prop, seen)
@@ -883,9 +898,10 @@ def remedy(solver, term, least, most):
 
 
 def prove(options, dump, state=None):
-    """What there is to say of the window in a state: the report's lines, and whether it holds."""
+    """What there is to say of the window in a state: the report's lines, whether it holds, and the
+    counterexamples, each (state, size, what is wrong)."""
     model = Model(dump)
-    asked = [(text_, fault, fault(Terms(model))) for text_, fault in faults(model)]
+    asked = [(text_, fault, fault(Terms(model))) for text_, _, fault in faults(model)]
     least, most = dump["from"], dump["to"]
     bounds = ["(assert (<= %d %s %d))" % (low, side, high) for side, low, high in zip("WH", least, most)]
     lines = ["(set-option :produce-unsat-cores true)", "(set-option :timeout 20000)"] + model.lines + bounds
@@ -895,7 +911,13 @@ def prove(options, dump, state=None):
     solver = Solver(options.z3)
     solver.tell(lines)
 
-    bad = []
+    bad, found = [], []
+
+    def shown_wrong(what, term, size):
+        line = what + " at %dx%d" % size + remedy(solver, term, least, most)
+        bad.append(line)
+        found.append((state, size, what))
+
     if not state and not (dump["minimumWidth"] and dump["minimumHeight"]):
         bad.append("the window has no minimum size (minimumWidth and minimumHeight), so it can be too small for anything")
     wrong = contradictions(solver, least, most) + disagreements(model, solver, dump["samples"])
@@ -904,7 +926,7 @@ def prove(options, dump, state=None):
     for what, fault, term in asked:
         shows = next((sample for sample in dump["samples"] if fault(Numbers(sample))), None)
         if shows:
-            bad.append("%s at %dx%d%s" % (what, shows["width"], shows["height"], remedy(solver, term, least, most)))
+            shown_wrong(what, term, (shows["width"], shows["height"]))
             continue
         if term is False:
             proved += 1
@@ -930,7 +952,7 @@ def prove(options, dump, state=None):
         tried = {(sample["width"], sample["height"]): Numbers(sample) for sample in again["samples"]}
     for what, fault, term, size in open_:
         if size and fault(tried[size]):
-            bad.append("%s at %dx%d%s" % (what, *size, remedy(solver, term, least, most)))
+            shown_wrong(what, term, size)
         else:
             unproved.append(what + (" (it doesn't at %dx%d, the size Z3 suggested)" % size if size else " (Z3 gave up)"))
     solver.close()
@@ -943,7 +965,91 @@ def prove(options, dump, state=None):
     if unproved or wrong:
         report += ["no equation%s for: %s's %s" % (where, name(model.items, index), prop)
                    for index, prop in model.free if model.shown(index)]
-    return report, not (bad or unproved or wrong)
+    return report, not (bad or unproved or wrong), found
+
+
+# ---- Counterexamples that are kept
+
+def replay(options, case):
+    """A kept counterexample's dump, and each (what is wrong there now, the items)."""
+    dump = run(options, case=case)
+    sample = Numbers(dump["samples"][0])
+    return dump, [(what, items) for what, items, fault in faults(Model(dump)) if fault(sample)]
+
+
+def retry(options, case):
+    """The report on a kept counterexample, and whether the window holds there now."""
+    label = "case %s" % case.stem
+    try:
+        dump, wrong = replay(options, case)
+    except Failure as failure:
+        return ["wrong in %s: it can't be tried: %s" % (label, failure)], False, []
+    size = "%dx%d" % (dump["samples"][0]["width"], dump["samples"][0]["height"])
+    return ["%s: tried at %s: %s" % (label, size, "%d wrong" % len(wrong) if wrong else "holds")] + \
+        ["wrong in %s: %s at %s" % (label, what, size) for what, _ in wrong], not wrong, []
+
+
+def keep(options, found):
+    """Writes a case for each state and size at which something is wrong. Returns what it did.
+
+    What is wrong in several states is kept for the first of them only.
+    """
+    # `bazel run` starts this in a folder of its own, and says where the source is.
+    folder = pathlib.Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ""), options.cases)
+    # The program's own path to a file, as seen from a case.
+    beside = lambda path: pathlib.PurePath(os.path.relpath(path, options.cases)).as_posix()
+    source = options.source
+    if source.startswith("file://"):
+        source = beside(urllib.request.url2pathname(source[len("file://"):]))
+    places, seen = {}, set()
+    for state, size, what in found:
+        if what in seen:
+            continue
+        seen.add(what)
+        places.setdefault((state, size), []).append(what)
+    report = []
+    for (state, size), wrong in places.items():
+        case = folder / ("%s_%dx%d.qml" % (state or "opens", *size))
+        if case.exists():
+            report.append("already kept: %s" % case)
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = ["import VerifyLayout", "", "// Kept by verify/layout/check.py. At this size this was wrong:"]
+        lines += ["//   " + what for what in wrong]
+        lines += ["LayoutCase {", "    source: %s" % json.dumps(source)]
+        if state:
+            lines += ["    states: %s" % json.dumps(beside(options.states)), "    state: %s" % json.dumps(state)]
+        lines += ["    width: %d" % size[0], "    height: %d" % size[1], "}"]
+        case.write_text("\n".join(lines) + "\n", newline="\n")
+        # The window came to this size from others. A case opens it anew, so see that it shows there too.
+        try:
+            again = replay(options, case)[1]
+        except Failure:
+            case.unlink()
+            raise
+        if again:
+            report.append("kept: %s" % case)
+        else:
+            case.unlink()
+            report.append("not kept: %s would hold, as the fault shows only after other sizes" % case.name)
+    return report or ["nothing to keep"]
+
+
+def show(options, wanted):
+    """Shows a kept counterexample on the screen, until its window is closed."""
+    case = next((case for case in kept(options) if case.stem == wanted.removesuffix(".qml")), None)
+    if not case:
+        raise Failure("no case %s. There are: %s" % (wanted, ", ".join(case.stem for case in kept(options)) or "none"))
+    _, wrong = replay(options, case)
+    print("\n".join(what for what, _ in wrong) or "nothing is wrong there now", flush=True)
+    program, env = environment(options, case)
+    env["VERIFY_MARKS"] = " ".join(map(str, sorted({item for _, items in wrong for item in items})))
+    env.pop("VERIFY_OUT", None)
+    return subprocess.run(program, env=env).returncode
+
+
+def kept(options):
+    return sorted(pathlib.Path(options.cases).glob("*.qml")) if options.cases else []
 
 
 def picture(dump):
@@ -963,28 +1069,42 @@ def main():
                         help="run PROGRAM with this environment variable, a folder's absolute path")
     parser.add_argument("--qml", action="store_true", help="PROGRAM is Qt's qml tool")
     parser.add_argument("--save", help="keep the equations in this file")
+    parser.add_argument("--cases", metavar="FOLDER", help="the counterexamples that were kept")
+    parser.add_argument("--keep", action="store_true", help="keep what is found wrong in --cases")
+    parser.add_argument("--show", metavar="CASE", help="only show this one of --cases, on the screen")
     options = parser.parse_args()
+    if (options.keep or options.show) and not options.cases:
+        parser.error("--keep and --show need --cases")
 
     def in_state(state):
         dump = run(options, state=state)
-        report, holds = prove(options, dump, state)
+        report, holds, found = prove(options, dump, state)
         if picture(dump) == picture(opening):
-            return report + ["wrong in %s: it looks just as the window opens, so it isn't a state of its own" % state], False
-        return report, holds
+            return report + ["wrong in %s: it looks just as the window opens, so it isn't a state of its own" % state], False, found
+        return report, holds, found
 
     try:
+        if options.show:
+            return show(options, options.show)
         opening = run(options)
         if options.states and not opening["states"]:
             raise Failure("%s has no states: functions without parameters" % options.states)
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            results = [pool.submit(prove, options, opening)] + [pool.submit(in_state, state) for state in opening["states"]]
+            results = [pool.submit(prove, options, opening)] + [pool.submit(in_state, state) for state in opening["states"]] + \
+                [pool.submit(retry, options, case) for case in kept(options)]
             results = [result.result() for result in results]
+        found = [counterexample for *_, some in results for counterexample in some]
+        notes = keep(options, found) if options.keep else []
+        if found and options.cases and not options.keep and "TEST_TARGET" in os.environ:
+            notes.append("to keep what is wrong as a test: bazel run %s -- --keep" % os.environ["TEST_TARGET"])
     except Failure as failure:
         print("layout: %s" % failure)
         return 2
-    for report, _ in results:
+    for report, *_ in results:
         print("\n".join(report))
-    return 0 if all(holds for _, holds in results) else 1
+    if notes:
+        print("\n".join(notes))
+    return 0 if all(holds for _, holds, _ in results) else 1
 
 
 if __name__ == "__main__":
